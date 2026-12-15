@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useId, useState } from "react";
-import { Bot, FolderOpen, GitBranch, Globe, Settings, X } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Bot, FolderOpen, GitBranch, Globe, Plus, Settings, X } from "lucide-react";
 import {
   checkoutPrWorktree,
   createRunId,
@@ -15,6 +15,7 @@ import {
   updateConfig,
 } from "./api";
 import { AgentChat } from "./components/AgentChat";
+import { BreadcrumbMenu } from "./components/BreadcrumbMenu";
 import { LocalBrowserPane } from "./components/LocalBrowserPane";
 import { LocalChangesView } from "./components/LocalChangesView";
 import { CreatePrDialog, NewWorktreeDialog, SettingsDialog } from "./components/Modals";
@@ -49,6 +50,19 @@ const DEFAULT_CONFIG: AppConfig = {
   prPollSeconds: 0,
 };
 
+function shortenPath(fullPath: string): string {
+  const parts = fullPath.split("/").filter(Boolean);
+  if (parts.length >= 2 && (parts[0] === "Users" || parts[0] === "home")) {
+    const rest = parts.slice(2);
+    return rest.length > 0 ? `~/${rest.join("/")}` : "~";
+  }
+  return fullPath;
+}
+
+function formatWorktreeLabel(wt: WorktreeInfo): string {
+  return `${wt.branch ?? wt.head}${wt.isMain && wt.branch !== "main" ? " (main)" : ""}`;
+}
+
 export function App() {
   const [config, setConfig] = useState<AppConfig>(DEFAULT_CONFIG);
   const [envStatus, setEnvStatus] = useState<EnvironmentStatus | null>(null);
@@ -80,9 +94,6 @@ export function App() {
 
   // Status banner / toast
   const [toast, setToast] = useState<ToastMessage | null>(null);
-
-  const recentRepoSelectId = useId();
-  const worktreeSelectId = useId();
 
   const notify = useCallback((text: string, kind: "info" | "success" | "error" = "info") => {
     setToast({ id: createRunId(), text, kind });
@@ -316,6 +327,30 @@ export function App() {
       ? "Local-first mode · Zero telemetry · Click for settings"
       : "Local mode · Click for settings";
 
+  const repoPaths =
+    repo && !config.recentRepos.includes(repo.path)
+      ? [repo.path, ...config.recentRepos]
+      : config.recentRepos;
+
+  const repoMenuItems = repoPaths.map((path) => ({
+    value: path,
+    label: path.split("/").pop() || path,
+    description: shortenPath(path),
+  }));
+
+  const activeWorktree = worktrees.find((wt) => wt.path === activeWorktreePath) ?? worktrees[0];
+  const activeWorktreeLabel = activeWorktree
+    ? formatWorktreeLabel(activeWorktree)
+    : (repo?.branch ?? "main");
+
+  const worktreeMenuItems = worktrees.map((wt) => ({
+    value: wt.path,
+    label: formatWorktreeLabel(wt),
+    description: wt.isDetached
+      ? `detached · ${wt.head.slice(0, 7)} · ${shortenPath(wt.path)}`
+      : `${wt.head.slice(0, 7)} · ${shortenPath(wt.path)}`,
+  }));
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -338,38 +373,21 @@ export function App() {
             /
           </span>
 
-          {config.recentRepos.length > 0 ? (
-            <div className="topbar-breadcrumb-item">
-              <label htmlFor={recentRepoSelectId} className="visually-hidden">
-                Recent repositories
-              </label>
-              <select
-                id={recentRepoSelectId}
-                className="breadcrumb-select"
-                value={repo?.path ?? ""}
-                onChange={(e) => {
-                  if (e.target.value) void openRepositoryPath(e.target.value);
-                }}
-              >
-                <option value="" disabled>
-                  Select repo...
-                </option>
-                {config.recentRepos.map((path) => (
-                  <option key={path} value={path}>
-                    {path.split("/").pop() || path}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label="Open Repo"
-                title="Open repository folder"
-                onClick={() => void handleChooseRepo()}
-              >
-                <FolderOpen size={14} aria-hidden="true" />
-              </button>
-            </div>
+          {repoPaths.length > 0 ? (
+            <BreadcrumbMenu
+              label={repo ? repo.name || repo.path.split("/").pop() || repo.path : "Select repo…"}
+              ariaLabel="Switch repository"
+              leadingIcon={<span className="breadcrumb-repo-dot" />}
+              sectionLabel="Repositories"
+              items={repoMenuItems}
+              selectedValue={repo?.path ?? ""}
+              onSelect={(path) => void openRepositoryPath(path)}
+              footerAction={{
+                label: "Open repository…",
+                icon: <FolderOpen size={13} aria-hidden="true" />,
+                onClick: () => void handleChooseRepo(),
+              }}
+            />
           ) : (
             <button
               type="button"
@@ -386,25 +404,20 @@ export function App() {
               <span className="breadcrumb-sep" aria-hidden="true">
                 /
               </span>
-              <div className="topbar-breadcrumb-item">
-                <GitBranch size={13} aria-hidden="true" className="muted-icon" />
-                <label htmlFor={worktreeSelectId} className="visually-hidden">
-                  Active git worktree
-                </label>
-                <select
-                  id={worktreeSelectId}
-                  className="breadcrumb-select"
-                  value={activeWorktreePath}
-                  onChange={(e) => setActiveWorktreePath(e.target.value)}
-                >
-                  {worktrees.map((wt) => (
-                    <option key={wt.path} value={wt.path}>
-                      {wt.branch ?? wt.head}
-                      {wt.isMain && wt.branch !== "main" ? " (main)" : ""}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <BreadcrumbMenu
+                label={activeWorktreeLabel}
+                ariaLabel="Switch git worktree"
+                leadingIcon={<GitBranch size={13} aria-hidden="true" />}
+                sectionLabel="Worktrees"
+                items={worktreeMenuItems}
+                selectedValue={activeWorktreePath}
+                onSelect={setActiveWorktreePath}
+                footerAction={{
+                  label: "New worktree…",
+                  icon: <Plus size={13} aria-hidden="true" />,
+                  onClick: () => setNewWorktreeOpen(true),
+                }}
+              />
             </>
           )}
 
