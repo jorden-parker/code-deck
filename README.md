@@ -30,21 +30,28 @@ A local-first, zero-telemetry Tauri 2 + Rust + React 19 desktop workspace for ma
 
 ### Prerequisites
 
-- Node.js 22+ and `pnpm`
+- macOS (or Linux) with Tauri v2 system prerequisites (Xcode Command Line Tools on macOS)
+- Node.js 22+ and `pnpm` 12+
 - Rust toolchain (`rustup`, `cargo`, `clippy`, `rustfmt`)
-- Tauri v2 system prerequisites
-- Local `gh` CLI (authenticated) and `claude` CLI / proxy config as needed
+- `git` and `gh` CLI (authenticated via `gh auth login`)
+- Optionally `claude` CLI (or a corporate Anthropic / Bedrock proxy config)
 
 ### Setup & Run
 
 ```bash
-git clone https://github.com/jorden-parker/code-deck.git
-cd code-deck
+git clone https://github.com/jorden-parker/code-deck.git ~/src/code-deck
+cd ~/src/code-deck
 git config core.hooksPath .githooks
-pnpm install
+pnpm install --frozen-lockfile
 ```
 
-Run the full desktop app:
+Build a standalone native desktop bundle (no Vite dev server needed):
+
+```bash
+pnpm tauri:build
+```
+
+Run the desktop app in development mode when hacking on it:
 
 ```bash
 pnpm tauri:dev
@@ -57,20 +64,66 @@ pnpm dev
 # Open http://127.0.0.1:1420/?demo=1
 ```
 
-Build a release bundle:
+## Running on a Work Machine
 
-```bash
-pnpm tauri:build
-```
+Code Deck is designed to build cleanly from source and run safely inside corporate networks without third-party installers, telemetry, or credential leaks.
+
+### 1. Fresh Work-Machine Setup (Build from Source)
+
+Avoid unverified third-party binaries by building the native app locally:
+
+1. Install prerequisites: Node.js 22+, `pnpm` 12+, Rust (`rustup`), `git`, `gh` CLI (`gh auth login`), and optionally `claude` CLI.
+2. Clone, enable the repo's local Git hooks, and install exact dependencies:
+
+   ```bash
+   git clone https://github.com/jorden-parker/code-deck.git ~/src/code-deck
+   cd ~/src/code-deck
+   git config core.hooksPath .githooks
+   pnpm install --frozen-lockfile
+   ```
+
+3. Build a standalone macOS `.app` and `.dmg` bundle so you can launch Code Deck directly from `/Applications` without running a Vite dev server:
+
+   ```bash
+   pnpm tauri:build
+   ```
+
+   - App bundle: `src-tauri/target/release/bundle/macos/Code Deck.app`
+   - Disk image: `src-tauri/target/release/bundle/dmg/`
+   - If you are actively modifying Code Deck, use `pnpm tauri:dev` instead.
+
+4. Update cleanly later:
+
+   ```bash
+   git pull --ff-only && pnpm install --frozen-lockfile && pnpm tauri:build
+   ```
+
+### 2. Connecting to a Corporate Claude / Bedrock Proxy
+
+- **Option A — `claude` CLI mode (default):** Works out of the box if `claude` is already configured with your corporate proxy environment variables (`ANTHROPIC_BASE_URL`, etc.). When `ANTHROPIC_BASE_URL` is unset, Code Deck automatically removes stale `ANTHROPIC_API_KEY` env vars so your `claude.ai` OAuth login isn't overridden; when `ANTHROPIC_BASE_URL` _is_ set, your proxy environment variables pass through untouched.
+- **Option B — Direct Anthropic / Bedrock Proxy mode:** Open **Settings** and switch **Agent Backend** to **Direct Anthropic / Bedrock Proxy** (or reuse `~/.bedrock-harness/config.json` / env vars `HARNESS_BASE_URL`, `HARNESS_API_KEY_COMMAND`, `HARNESS_TOKEN_REFRESH_COMMAND`, and `ANTHROPIC_API_KEY`):
+  - Keys are kept in memory only and never written to disk.
+  - Requests send both `Authorization: Bearer` and `x-api-key` headers.
+  - A `401` response automatically runs `HARNESS_TOKEN_REFRESH_COMMAND` and retries once.
+  - Rust enforces a strict host allowlist matching `HARNESS_BASE_URL` with HTTP redirects disabled.
+
+### 3. What Corporate IT / DLP / Audit Logs See & Guardrails
+
+- **Zero third-party outbound calls:** Outbound traffic goes _only_ to your configured AI proxy/provider and GitHub (`gh` / `git`). There is zero telemetry, analytics, crash reporting, auto-updater polling, or external relay.
+- **GitHub API politeness:** **GitHub PR Polling** defaults to **Manual only** (`0` seconds) so Code Deck never spams GitHub Enterprise audit logs or API rate limits.
+- **Process & credential hygiene:** `git` and `gh` subprocesses run via explicit argument arrays (no `sh -c` shell interpolation) with AI secret env vars stripped (`ANTHROPIC_API_KEY`, `HARNESS_API_KEY_COMMAND`, `HARNESS_TOKEN_REFRESH_COMMAND`, `AWS_BEARER_TOKEN_BEDROCK`).
+- **Localhost-only browser preview & MCP:** Both the preview proxy and the Browser Self-Review MCP server bind strictly to `127.0.0.1`, require a per-session random nonce / `Bearer` token, reject any URL outside `http://localhost` or `http://127.0.0.1`, and give previewed pages zero Tauri IPC access. In **Settings**, you can also set **Browser Self-Check Mode** to **Manual only** or **Off** if preferred.
+- **Policy reminder:** Always review your company's internal dev-tool and AI usage policies before installing or running Code Deck on a corporate device.
 
 ## Model & Proxy Configuration
 
 Code Deck respects your existing environment variables and local proxy configuration:
 
-- `claude` CLI OAuth and proxy environment variables
+- `claude` CLI OAuth and proxy environment variables (`ANTHROPIC_BASE_URL`, etc.)
 - `HARNESS_BASE_URL`
 - `HARNESS_API_KEY_COMMAND`
 - `HARNESS_TOKEN_REFRESH_COMMAND`
+- `ANTHROPIC_API_KEY`
 - `~/.bedrock-harness/config.json`
 
 ## Tooling & Git Hooks
