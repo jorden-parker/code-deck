@@ -1,7 +1,10 @@
 import type {
+  AgentApprovalRequest,
   AgentRunResult,
   AgentStreamEvent,
+  AgentUsageEvent,
   AppConfig,
+  ApprovalDecision,
   BrowserCheckMode,
   BrowserCommandEvent,
   ChatMessage,
@@ -18,6 +21,7 @@ import type {
   RepoInfo,
   ReviewGuideStep,
   SavedThread,
+  UsageSummary,
   WorktreeInfo,
 } from "../types";
 
@@ -233,8 +237,11 @@ interface DemoState {
   localDiff: LocalDiffSummary;
   prs: PrDetail[];
   threads: SavedThread[];
+  usage: UsageSummary;
+  sessionCostUsd: number;
   cancelledRunIds: Set<string>;
   streamSubscribers: Set<(event: AgentStreamEvent) => void>;
+  approvalSubscribers: Set<(event: AgentApprovalRequest) => void>;
 }
 
 function createInitialState(): DemoState {
@@ -458,10 +465,16 @@ function createInitialState(): DemoState {
       apiKeyCommand: null,
       tokenRefreshCommand: null,
       model: "sonnet",
+      exploreModel: "haiku",
       effort: "medium",
       recentRepos: [DEMO_REPO_PATH],
       prPollSeconds: 0,
       browserCheckMode: "auto",
+      dailyBudgetUsd: null,
+      budgetMode: "warn",
+      priceMultiplier: 1,
+      autoApproveEdits: false,
+      autoApproveCommands: false,
     },
     repo: {
       path: DEMO_REPO_PATH,
@@ -494,8 +507,21 @@ function createInitialState(): DemoState {
     },
     prs,
     threads: [initialThread],
+    usage: {
+      todayUsd: 0.12,
+      last7DaysUsd: 0.84,
+      todayRequests: 6,
+      todayInputTokens: 28400,
+      todayOutputTokens: 3200,
+      todayCacheReadTokens: 215000,
+      dailyBudgetUsd: null,
+      budgetMode: "warn",
+      budgetExceeded: false,
+    },
+    sessionCostUsd: 0,
     cancelledRunIds: new Set<string>(),
     streamSubscribers: new Set<(event: AgentStreamEvent) => void>(),
+    approvalSubscribers: new Set<(event: AgentApprovalRequest) => void>(),
   };
 }
 
@@ -643,6 +669,14 @@ export const demoApi = {
     state.config = {
       ...config,
       recentRepos: [...config.recentRepos],
+    };
+    const dailyBudgetUsd = state.config.dailyBudgetUsd ?? null;
+    const budgetMode = state.config.budgetMode ?? "warn";
+    state.usage = {
+      ...state.usage,
+      dailyBudgetUsd,
+      budgetMode,
+      budgetExceeded: dailyBudgetUsd !== null && state.usage.todayUsd >= dailyBudgetUsd,
     };
     return { ...state.config, recentRepos: [...state.config.recentRepos] };
   },
@@ -1060,6 +1094,51 @@ export const demoApi = {
     }
 
     const text = await streamTextChunks(params.runId, chunks, 35);
+
+    const turnInputTokens = 1850;
+    const turnOutputTokens = 420;
+    const turnCacheWriteTokens = 0;
+    const turnCacheReadTokens = 16400;
+    const multiplier = state.config.priceMultiplier ?? 1;
+    const turnCostUsd = Number((0.004 * multiplier).toFixed(4));
+    state.sessionCostUsd = Number((state.sessionCostUsd + turnCostUsd).toFixed(4));
+    const dailyBudgetUsd = state.config.dailyBudgetUsd ?? null;
+    const budgetMode = state.config.budgetMode ?? "warn";
+    const nextTodayUsd = Number((state.usage.todayUsd + turnCostUsd).toFixed(4));
+    const budgetExceeded = dailyBudgetUsd !== null && nextTodayUsd >= dailyBudgetUsd;
+
+    state.usage = {
+      todayUsd: nextTodayUsd,
+      last7DaysUsd: Number((state.usage.last7DaysUsd + turnCostUsd).toFixed(4)),
+      todayRequests: state.usage.todayRequests + 1,
+      todayInputTokens: state.usage.todayInputTokens + turnInputTokens,
+      todayOutputTokens: state.usage.todayOutputTokens + turnOutputTokens,
+      todayCacheReadTokens: state.usage.todayCacheReadTokens + turnCacheReadTokens,
+      dailyBudgetUsd,
+      budgetMode,
+      budgetExceeded,
+    };
+
+    const usageEvent: AgentUsageEvent = {
+      model: state.config.model,
+      inputTokens: turnInputTokens,
+      outputTokens: turnOutputTokens,
+      cacheWriteTokens: turnCacheWriteTokens,
+      cacheReadTokens: turnCacheReadTokens,
+      turnCostUsd,
+      sessionCostUsd: state.sessionCostUsd,
+      todayCostUsd: nextTodayUsd,
+      dailyBudgetUsd,
+      budgetExceeded,
+    };
+
+    emitStream({
+      runId: params.runId,
+      kind: "usage",
+      text: JSON.stringify(usageEvent),
+      done: false,
+    });
+
     return {
       runId: params.runId,
       text,
@@ -1070,6 +1149,21 @@ export const demoApi = {
 
   async cancelAgentRun(runId: string): Promise<boolean> {
     state.cancelledRunIds.add(runId);
+    return true;
+  },
+
+  async getUsageSummary(): Promise<UsageSummary> {
+    const dailyBudgetUsd = state.config.dailyBudgetUsd ?? null;
+    const budgetMode = state.config.budgetMode ?? "warn";
+    return {
+      ...state.usage,
+      dailyBudgetUsd,
+      budgetMode,
+      budgetExceeded: dailyBudgetUsd !== null && state.usage.todayUsd >= dailyBudgetUsd,
+    };
+  },
+
+  async resolveAgentApproval(_approvalId: string, _decision: ApprovalDecision): Promise<boolean> {
     return true;
   },
 
@@ -1097,6 +1191,13 @@ export const demoApi = {
     state.streamSubscribers.add(handler);
     return () => {
       state.streamSubscribers.delete(handler);
+    };
+  },
+
+  async listenAgentApproval(handler: (event: AgentApprovalRequest) => void): Promise<() => void> {
+    state.approvalSubscribers.add(handler);
+    return () => {
+      state.approvalSubscribers.delete(handler);
     };
   },
 

@@ -5,17 +5,24 @@ import {
   createRunId,
   deleteThread,
   formatError,
+  getUsageSummary,
   listThreads,
+  listenAgentApproval,
   listenAgentStream,
+  resolveAgentApproval,
   runAgentTurn,
   saveThread,
 } from "../api";
 import type {
+  AgentApprovalRequest,
+  AgentUsageEvent,
   AppConfig,
+  ApprovalDecision,
   BrowserCheckMode,
   ChatMessage,
   ExternalPromptRequest,
   SavedThread,
+  UsageSummary,
 } from "../types";
 import { MarkdownView } from "../utils/markdown";
 
@@ -73,6 +80,19 @@ function formatToolBadgeLabel(label: string): string {
   return label.replace(/^mcp__.+?__/, "");
 }
 
+function formatUsd(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) {
+    return "$0.00";
+  }
+  if (value < 0.001) {
+    return `$${value.toFixed(4)}`;
+  }
+  if (value < 0.01) {
+    return `$${value.toFixed(3)}`;
+  }
+  return `$${value.toFixed(2)}`;
+}
+
 export function AgentChat({
   repoPath,
   config,
@@ -92,6 +112,10 @@ export function AgentChat({
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [streamingText, setStreamingText] = useState("");
   const [toolBadges, setToolBadges] = useState<string[]>([]);
+  const [pendingApproval, setPendingApproval] = useState<AgentApprovalRequest | null>(null);
+  const [resolvingApproval, setResolvingApproval] = useState(false);
+  const [usageSummary, setUsageSummary] = useState<UsageSummary | null>(null);
+  const [sessionCostUsd, setSessionCostUsd] = useState(0);
 
   const activeRunIdRef = useRef<string | null>(null);
   const streamingTextRef = useRef<string>("");
@@ -107,9 +131,21 @@ export function AgentChat({
     activeRunIdRef.current = activeRunId;
   }, [activeRunId]);
 
-  const isClaudeCli = config.backend === "claude_cli";
   const browserCheckMode: BrowserCheckMode = config.browserCheckMode ?? "auto";
-  const effectiveBrowserTools = isClaudeCli && browserCheckMode !== "off";
+  const effectiveBrowserTools = browserCheckMode !== "off";
+
+  const refreshUsageSummary = useCallback(async () => {
+    try {
+      const summary = await getUsageSummary();
+      setUsageSummary(summary);
+    } catch {
+      // Ignore usage fetch errors in unsupported runtimes
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshUsageSummary();
+  }, [refreshUsageSummary, config.dailyBudgetUsd, config.budgetMode]);
 
   const loadRepoThreads = useCallback(async () => {
     setThreadsLoaded(false);
@@ -147,6 +183,27 @@ export function AgentChat({
       if (payload.error) {
         onNotify(payload.error, "error");
       }
+      if (payload.kind === "usage") {
+        try {
+          const usage = JSON.parse(payload.text) as AgentUsageEvent;
+          setSessionCostUsd(usage.sessionCostUsd);
+          setUsageSummary((prev) => ({
+            todayUsd: usage.todayCostUsd,
+            last7DaysUsd: prev?.last7DaysUsd ?? usage.todayCostUsd,
+            todayRequests: (prev?.todayRequests ?? 0) + 1,
+            todayInputTokens:
+              (prev?.todayInputTokens ?? 0) + usage.inputTokens + usage.cacheWriteTokens,
+            todayOutputTokens: (prev?.todayOutputTokens ?? 0) + usage.outputTokens,
+            todayCacheReadTokens: (prev?.todayCacheReadTokens ?? 0) + usage.cacheReadTokens,
+            dailyBudgetUsd: usage.dailyBudgetUsd,
+            budgetMode: prev?.budgetMode ?? "warn",
+            budgetExceeded: usage.budgetExceeded,
+          }));
+        } catch {
+          // Ignore malformed usage payload
+        }
+        return;
+      }
       if (payload.kind === "tool" || payload.kind === "tool_use") {
         const label = payload.text.trim();
         if (label) {
@@ -168,6 +225,27 @@ export function AgentChat({
       unlisten?.();
     };
   }, [onNotify]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+
+    void listenAgentApproval((req) => {
+      if (disposed || req.runId !== activeRunIdRef.current) {
+        return;
+      }
+      setPendingApproval(req);
+      setResolvingApproval(false);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
 
   const activeThread = useMemo(
     () => threads.find((t) => t.id === activeThreadId) ?? threads[0] ?? null,
@@ -215,6 +293,7 @@ export function AgentChat({
       streamingTextRef.current = "";
       setStreamingText("");
       setToolBadges([]);
+      setPendingApproval(null);
 
       const runId = createRunId();
       setActiveRunId(runId);
@@ -257,6 +336,9 @@ export function AgentChat({
         activeRunIdRef.current = null;
         streamingTextRef.current = "";
         setStreamingText("");
+        setPendingApproval(null);
+        setResolvingApproval(false);
+        void refreshUsageSummary();
       }
     },
     [
@@ -265,6 +347,7 @@ export function AgentChat({
       browserCheckMode,
       effectiveBrowserTools,
       onNotify,
+      refreshUsageSummary,
       repoPath,
       running,
     ],
@@ -289,6 +372,7 @@ export function AgentChat({
     const fresh = createEmptyThread(repoPath);
     setThreads((prev) => [fresh, ...prev]);
     setActiveThreadId(fresh.id);
+    setSessionCostUsd(0);
     composerRef.current?.focus();
   };
 
@@ -321,9 +405,44 @@ export function AgentChat({
     }
   };
 
+  const handleApprovalDecision = async (decision: ApprovalDecision) => {
+    if (!pendingApproval || resolvingApproval) return;
+    setResolvingApproval(true);
+    try {
+      await resolveAgentApproval(pendingApproval.approvalId, decision);
+      setPendingApproval(null);
+    } catch (err) {
+      onNotify(formatError(err), "error");
+    } finally {
+      setResolvingApproval(false);
+    }
+  };
+
   const availableModels = useMemo(
     () => Array.from(new Set([config.model, "sonnet", "opus", "haiku", ...models])).filter(Boolean),
     [config.model, models],
+  );
+
+  const costSummaryText = useMemo(() => {
+    if (!usageSummary) return null;
+    const totalInput = usageSummary.todayInputTokens + usageSummary.todayCacheReadTokens;
+    const cachePct =
+      usageSummary.todayCacheReadTokens > 0 && totalInput > 0
+        ? Math.round((usageSummary.todayCacheReadTokens / totalInput) * 100)
+        : 0;
+    const budgetUsd = usageSummary.dailyBudgetUsd ?? config.dailyBudgetUsd ?? null;
+    const budgetPart =
+      budgetUsd !== null && budgetUsd > 0 ? ` / ${formatUsd(budgetUsd)} budget` : "";
+    const cachePart = cachePct > 0 ? ` · ${cachePct}% cached` : "";
+    return `Session ${formatUsd(sessionCostUsd)} · Today ${formatUsd(usageSummary.todayUsd)}${budgetPart}${cachePart}`;
+  }, [config.dailyBudgetUsd, sessionCostUsd, usageSummary]);
+
+  const isOverBudget = Boolean(
+    usageSummary &&
+    (usageSummary.budgetExceeded ||
+      ((usageSummary.dailyBudgetUsd ?? config.dailyBudgetUsd ?? null) !== null &&
+        (usageSummary.dailyBudgetUsd ?? config.dailyBudgetUsd ?? 0) > 0 &&
+        usageSummary.todayUsd >= (usageSummary.dailyBudgetUsd ?? config.dailyBudgetUsd ?? 0))),
   );
 
   return (
@@ -367,7 +486,10 @@ export function AgentChat({
           <select
             id={threadSelectId}
             value={activeThread?.id ?? ""}
-            onChange={(e) => setActiveThreadId(e.target.value)}
+            onChange={(e) => {
+              setActiveThreadId(e.target.value);
+              setSessionCostUsd(0);
+            }}
             disabled={running}
           >
             {threads.map((thread) => (
@@ -397,14 +519,10 @@ export function AgentChat({
         </div>
 
         <div
-          className={`browser-mode-group ${!isClaudeCli ? "is-disabled" : ""}`}
+          className="browser-mode-group"
           role="group"
           aria-label="Browser self-check mode"
-          title={
-            isClaudeCli
-              ? "Browser self-check mode"
-              : "Browser tools require Claude CLI backend (Review Page still works manually)"
-          }
+          title="Browser self-check mode"
         >
           <Globe size={12} className="browser-mode-icon" aria-hidden="true" />
           {BROWSER_CHECK_OPTIONS.map((option) => (
@@ -414,12 +532,8 @@ export function AgentChat({
               className="browser-mode-btn"
               aria-pressed={browserCheckMode === option.value}
               onClick={() => onBrowserCheckModeChange(option.value)}
-              disabled={running || !isClaudeCli}
-              title={
-                isClaudeCli
-                  ? option.title
-                  : "Requires Claude CLI backend (Review Page still works manually)"
-              }
+              disabled={running}
+              title={option.title}
             >
               {option.label}
             </button>
@@ -493,6 +607,59 @@ export function AgentChat({
         <div ref={messagesEndRef} />
       </div>
 
+      {pendingApproval && (
+        <section className="approval-card" aria-label="Pending tool approval">
+          <div className="approval-header">
+            <span className="badge badge-tool">
+              <Wrench size={11} aria-hidden="true" />
+              {pendingApproval.tool}
+            </span>
+            <span className="approval-summary">{pendingApproval.summary}</span>
+          </div>
+
+          {(pendingApproval.path || pendingApproval.command) &&
+            pendingApproval.detail !== pendingApproval.path &&
+            pendingApproval.detail !== pendingApproval.command && (
+              <div className="approval-target">
+                <code>{pendingApproval.command ?? pendingApproval.path}</code>
+              </div>
+            )}
+
+          {(pendingApproval.detail || pendingApproval.command || pendingApproval.path) && (
+            <pre className="approval-detail">
+              {pendingApproval.detail || pendingApproval.command || pendingApproval.path}
+            </pre>
+          )}
+
+          <div className="approval-actions">
+            <button
+              type="button"
+              className="btn btn-primary btn-xs"
+              disabled={resolvingApproval}
+              onClick={() => void handleApprovalDecision("allow")}
+            >
+              Approve
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              disabled={resolvingApproval}
+              onClick={() => void handleApprovalDecision("allow_session")}
+            >
+              Approve for session
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-xs"
+              disabled={resolvingApproval}
+              onClick={() => void handleApprovalDecision("deny")}
+            >
+              Deny
+            </button>
+          </div>
+        </section>
+      )}
+
       <form
         className="chat-composer"
         onSubmit={(e) => {
@@ -542,6 +709,15 @@ export function AgentChat({
           </div>
         </div>
       </form>
+
+      {costSummaryText && (
+        <footer
+          className={`chat-cost-bar ${isOverBudget ? "is-over-budget" : ""}`}
+          aria-label="Usage and cost summary"
+        >
+          <span>{costSummaryText}</span>
+        </footer>
+      )}
     </section>
   );
 }

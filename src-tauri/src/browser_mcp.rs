@@ -175,6 +175,45 @@ impl BrowserBridgeState {
         let mut guard = self.pending.lock().await;
         guard.remove(request_id);
     }
+
+    pub async fn execute_tool_direct(
+        &self,
+        app: &AppHandle,
+        name: &str,
+        args: &Value,
+    ) -> Result<Value, String> {
+        if name == "browser_list_ports" {
+            return list_ports_value().await;
+        }
+
+        let empty_map = serde_json::Map::new();
+        let args_map = if args.is_null() {
+            &empty_map
+        } else if let Some(obj) = args.as_object() {
+            obj
+        } else {
+            return Err("Tool arguments must be a JSON object".to_string());
+        };
+
+        let (action, payload) = parse_browser_command(name, args_map)?;
+        dispatch_browser_command_raw(self, app, action, payload).await
+    }
+}
+
+pub fn browser_anthropic_tool_schemas() -> Vec<Value> {
+    mcp_tool_schemas()
+        .into_iter()
+        .filter_map(|schema| {
+            let name = schema.get("name")?.clone();
+            let description = schema.get("description")?.clone();
+            let input_schema = schema.get("inputSchema")?.clone();
+            Some(json!({
+                "name": name,
+                "description": description,
+                "input_schema": input_schema,
+            }))
+        })
+        .collect()
 }
 
 async fn run_mcp_server_loop(listener: TcpListener, state: BrowserBridgeState, app: AppHandle) {
@@ -361,6 +400,95 @@ pub async fn handle_mcp_jsonrpc(
     Some(response)
 }
 
+async fn list_ports_value() -> Result<Value, String> {
+    let ports = crate::ports::discover_local_ports()
+        .await
+        .map_err(|err| format!("Failed to discover local ports: {err}"))?;
+    serde_json::to_value(&ports).map_err(|err| format!("Failed to serialize local ports: {err}"))
+}
+
+fn parse_browser_command(
+    tool_name: &str,
+    args: &serde_json::Map<String, Value>,
+) -> Result<(&'static str, Value), String> {
+    match tool_name {
+        "browser_navigate" => {
+            let raw_url = args
+                .get("url")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Missing required string argument `url`".to_string())?;
+
+            let validated_url =
+                validate_localhost_preview_url(raw_url).map_err(|err| err.to_string())?;
+
+            let mut obj = serde_json::Map::new();
+            obj.insert("url".to_string(), Value::String(validated_url));
+
+            if let Some(vp_val) = args.get("viewport") {
+                if !vp_val.is_null() {
+                    let vp = vp_val
+                        .as_str()
+                        .filter(|v| is_valid_viewport(v))
+                        .ok_or_else(|| {
+                            "Invalid `viewport`: expected one of \"full\", \"tablet\", \"mobile\""
+                                .to_string()
+                        })?;
+                    obj.insert("viewport".to_string(), Value::String(vp.to_string()));
+                }
+            }
+
+            Ok(("navigate", Value::Object(obj)))
+        }
+        "browser_snapshot" => Ok(("snapshot", json!({}))),
+        "browser_click" => {
+            let selector = args
+                .get("selector")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Missing required string argument `selector`".to_string())?;
+            Ok(("click", json!({ "selector": selector })))
+        }
+        "browser_fill" => {
+            let selector = args
+                .get("selector")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Missing required string argument `selector`".to_string())?;
+            let value = args
+                .get("value")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Missing required string argument `value`".to_string())?;
+            Ok(("fill", json!({ "selector": selector, "value": value })))
+        }
+        "browser_inspect_element" => {
+            let selector = args
+                .get("selector")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Missing required string argument `selector`".to_string())?;
+            Ok(("inspect_element", json!({ "selector": selector })))
+        }
+        "browser_set_viewport" => {
+            let viewport = args
+                .get("viewport")
+                .and_then(|v| v.as_str())
+                .filter(|v| is_valid_viewport(v))
+                .ok_or_else(|| {
+                    "Invalid or missing `viewport`: expected one of \"full\", \"tablet\", \"mobile\""
+                        .to_string()
+                })?;
+            Ok(("set_viewport", json!({ "viewport": viewport })))
+        }
+        "browser_reload" => Ok(("reload", json!({}))),
+        unknown => Err(format!("Unknown browser MCP tool: {unknown}")),
+    }
+}
+
 async fn handle_tool_call(
     state: &BrowserBridgeState,
     app: Option<&AppHandle>,
@@ -376,115 +504,33 @@ async fn handle_tool_call(
         .unwrap_or_default();
 
     if tool_name == "browser_list_ports" {
-        return match crate::ports::discover_local_ports().await {
-            Ok(ports) => match serde_json::to_value(&ports) {
-                Ok(val) => mcp_tool_success(&val),
-                Err(err) => mcp_tool_error(format!("Failed to serialize local ports: {err}")),
-            },
-            Err(err) => mcp_tool_error(format!("Failed to discover local ports: {err}")),
+        return match list_ports_value().await {
+            Ok(val) => mcp_tool_success(&val),
+            Err(err) => mcp_tool_error(err),
         };
     }
 
-    let (action, payload) = match tool_name {
-        "browser_navigate" => {
-            let Some(raw_url) = args
-                .get("url")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                return mcp_tool_error("Missing required string argument `url`");
-            };
-
-            let validated_url = match validate_localhost_preview_url(raw_url) {
-                Ok(u) => u,
-                Err(err) => return mcp_tool_error(err.to_string()),
-            };
-
-            let mut obj = serde_json::Map::new();
-            obj.insert("url".to_string(), Value::String(validated_url));
-
-            if let Some(vp_val) = args.get("viewport") {
-                if !vp_val.is_null() {
-                    let Some(vp) = vp_val.as_str().filter(|v| is_valid_viewport(v)) else {
-                        return mcp_tool_error(
-                            "Invalid `viewport`: expected one of \"full\", \"tablet\", \"mobile\"",
-                        );
-                    };
-                    obj.insert("viewport".to_string(), Value::String(vp.to_string()));
-                }
-            }
-
-            ("navigate", Value::Object(obj))
-        }
-        "browser_snapshot" => ("snapshot", json!({})),
-        "browser_click" => {
-            let Some(selector) = args
-                .get("selector")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                return mcp_tool_error("Missing required string argument `selector`");
-            };
-            ("click", json!({ "selector": selector }))
-        }
-        "browser_fill" => {
-            let Some(selector) = args
-                .get("selector")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                return mcp_tool_error("Missing required string argument `selector`");
-            };
-            let Some(value) = args.get("value").and_then(|v| v.as_str()) else {
-                return mcp_tool_error("Missing required string argument `value`");
-            };
-            ("fill", json!({ "selector": selector, "value": value }))
-        }
-        "browser_inspect_element" => {
-            let Some(selector) = args
-                .get("selector")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                return mcp_tool_error("Missing required string argument `selector`");
-            };
-            ("inspect_element", json!({ "selector": selector }))
-        }
-        "browser_set_viewport" => {
-            let Some(viewport) = args
-                .get("viewport")
-                .and_then(|v| v.as_str())
-                .filter(|v| is_valid_viewport(v))
-            else {
-                return mcp_tool_error(
-                    "Invalid or missing `viewport`: expected one of \"full\", \"tablet\", \"mobile\"",
-                );
-            };
-            ("set_viewport", json!({ "viewport": viewport }))
-        }
-        "browser_reload" => ("reload", json!({})),
-        unknown => {
-            return mcp_tool_error(format!("Unknown browser MCP tool: {unknown}"));
-        }
+    let (action, payload) = match parse_browser_command(tool_name, &args) {
+        Ok(parsed) => parsed,
+        Err(err) => return mcp_tool_error(err),
     };
 
     let Some(app_handle) = app else {
         return mcp_tool_error("Browser bridge is not attached to a Tauri window");
     };
 
-    dispatch_browser_command(state, app_handle, action, payload).await
+    match dispatch_browser_command_raw(state, app_handle, action, payload).await {
+        Ok(val) => mcp_tool_success(&val),
+        Err(err) => mcp_tool_error(err),
+    }
 }
 
-async fn dispatch_browser_command(
+async fn dispatch_browser_command_raw(
     state: &BrowserBridgeState,
     app: &AppHandle,
     action: &str,
     payload: Value,
-) -> Value {
+) -> Result<Value, String> {
     let request_id = uuid::Uuid::new_v4().to_string();
     let rx = state.register_pending(&request_id).await;
 
@@ -496,18 +542,18 @@ async fn dispatch_browser_command(
 
     if let Err(err) = app.emit("browser-command", &event) {
         state.remove_pending(&request_id).await;
-        return mcp_tool_error(format!("Failed to emit browser command `{action}`: {err}"));
+        return Err(format!("Failed to emit browser command `{action}`: {err}"));
     }
 
     match tokio::time::timeout(COMMAND_TIMEOUT, rx).await {
-        Ok(Ok(Ok(val))) => mcp_tool_success(&val),
-        Ok(Ok(Err(err_msg))) => mcp_tool_error(err_msg),
-        Ok(Err(_)) => mcp_tool_error(format!(
+        Ok(Ok(Ok(val))) => Ok(val),
+        Ok(Ok(Err(err_msg))) => Err(err_msg),
+        Ok(Err(_)) => Err(format!(
             "Browser bridge dropped response channel for `{action}`"
         )),
         Err(_) => {
             state.remove_pending(&request_id).await;
-            mcp_tool_error(format!(
+            Err(format!(
                 "Timed out after {}s waiting for Localhost Preview response to `{action}`",
                 COMMAND_TIMEOUT.as_secs()
             ))
@@ -1095,5 +1141,17 @@ mod tests {
             parsed["mcpServers"]["codedeck_browser"]["headers"]["Authorization"],
             format!("Bearer {}", state.token)
         );
+    }
+
+    #[test]
+    fn converts_browser_tools_to_anthropic_schemas() {
+        let schemas = browser_anthropic_tool_schemas();
+        assert_eq!(schemas.len(), 8);
+        for schema in &schemas {
+            assert!(schema.get("name").and_then(|v| v.as_str()).is_some());
+            assert!(schema.get("description").and_then(|v| v.as_str()).is_some());
+            assert!(schema.get("input_schema").is_some());
+            assert!(schema.get("inputSchema").is_none());
+        }
     }
 }

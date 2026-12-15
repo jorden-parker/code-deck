@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, State};
 
+use crate::agent_tools::{ApprovalDecision, ApprovalRegistry};
 use crate::browser_mcp::{
     build_browser_system_prompt, BrowserBridgeState, BROWSER_MCP_ALLOWED_TOOLS,
 };
@@ -11,6 +12,7 @@ use crate::config::{
     add_recent_repo, load_config, save_config, threads_dir, validate_localhost_preview_url,
     validate_proxy_url, AgentBackend, AppConfig, BrowserCheckMode,
 };
+use crate::cost::UsageSummary;
 use crate::error::{AppError, AppResult};
 use crate::github::{GhStatus, PrDetail, PrSummary};
 use crate::ports::LocalPortInfo;
@@ -20,13 +22,16 @@ use crate::prompts::{
     build_fix_ci_prompt, build_review_guide_prompt, parse_review_guide_steps, ReviewGuideStep,
 };
 use crate::proxy::{
-    list_models as proxy_list_models, run_claude_cli_stream, run_direct_proxy_stream,
-    run_oneshot_prompt, AgentRunResult, CancelRegistry, ChatMessagePayload,
+    list_models as proxy_list_models, run_claude_cli_stream, run_oneshot_prompt, AgentRunResult,
+    CancelRegistry, ChatMessagePayload,
 };
 
+mod agent_loop;
+mod agent_tools;
 mod browser_mcp;
 mod cmd;
 mod config;
+mod cost;
 mod error;
 mod git;
 mod github;
@@ -377,6 +382,7 @@ async fn build_fix_pr_ci_prompt(repo_path: String, number: u64) -> AppResult<Str
 async fn run_agent_turn(
     app: AppHandle,
     state: State<'_, AppState>,
+    approvals: State<'_, ApprovalRegistry>,
     browser_bridge: State<'_, BrowserBridgeState>,
     run_id: String,
     repo_path: String,
@@ -388,24 +394,30 @@ async fn run_agent_turn(
     active_preview_url: Option<String>,
 ) -> AppResult<AgentRunResult> {
     let cfg = load_config()?;
+    let effective_mode = match browser_check_mode {
+        Some(mode) => mode,
+        None if enable_browser_tools == Some(false) => BrowserCheckMode::Off,
+        None => cfg.browser_check_mode,
+    };
+
     match cfg.backend {
         AgentBackend::DirectProxy => {
-            let mut messages = history;
-            if !prompt.trim().is_empty() {
-                messages.push(ChatMessagePayload {
-                    role: "user".to_string(),
-                    content: prompt,
-                });
-            }
-            run_direct_proxy_stream(&app, &cfg, &state.cancels, &run_id, messages, None).await
+            agent_loop::run_direct_agent_loop(
+                &app,
+                &cfg,
+                &state.cancels,
+                &approvals,
+                &browser_bridge,
+                &run_id,
+                Path::new(&repo_path),
+                &prompt,
+                history,
+                effective_mode,
+                active_preview_url.as_deref(),
+            )
+            .await
         }
         AgentBackend::ClaudeCli => {
-            let effective_mode = match browser_check_mode {
-                Some(mode) => mode,
-                None if enable_browser_tools == Some(false) => BrowserCheckMode::Off,
-                None => cfg.browser_check_mode,
-            };
-
             let (mcp_config_json, allowed_tools, append_system_prompt): (
                 Option<String>,
                 &[&str],
@@ -448,6 +460,26 @@ async fn run_agent_turn(
 #[tauri::command]
 async fn cancel_agent_run(state: State<'_, AppState>, run_id: String) -> AppResult<bool> {
     Ok(state.cancels.cancel(&run_id).await)
+}
+
+#[tauri::command]
+fn get_usage_summary() -> AppResult<UsageSummary> {
+    let cfg = load_config()?;
+    cost::get_usage_summary(&cfg)
+}
+
+#[tauri::command]
+async fn resolve_agent_approval(
+    approvals: State<'_, ApprovalRegistry>,
+    approval_id: String,
+    decision: String,
+) -> AppResult<bool> {
+    let parsed = match decision.trim() {
+        "allow" => ApprovalDecision::AllowOnce,
+        "allow_session" => ApprovalDecision::AllowSession,
+        _ => ApprovalDecision::Deny,
+    };
+    Ok(approvals.resolve_approval(&approval_id, parsed).await)
 }
 
 #[tauri::command]
@@ -503,6 +535,7 @@ pub fn run() {
         .manage(AppState {
             cancels: CancelRegistry::new(),
         })
+        .manage(ApprovalRegistry::new())
         .manage(PreviewProxyState::default())
         .manage(BrowserBridgeState::default())
         .plugin(tauri_plugin_dialog::init())
@@ -536,6 +569,8 @@ pub fn run() {
             build_fix_pr_ci_prompt,
             run_agent_turn,
             cancel_agent_run,
+            get_usage_summary,
+            resolve_agent_approval,
             list_threads,
             save_thread,
             delete_thread,

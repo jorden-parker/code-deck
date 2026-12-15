@@ -48,10 +48,16 @@ const DEFAULT_CONFIG: AppConfig = {
   apiKeyCommand: null,
   tokenRefreshCommand: null,
   model: "sonnet",
+  exploreModel: "haiku",
   effort: "medium",
   recentRepos: [],
   prPollSeconds: 0,
   browserCheckMode: "auto",
+  dailyBudgetUsd: null,
+  budgetMode: "warn",
+  priceMultiplier: 1,
+  autoApproveEdits: false,
+  autoApproveCommands: false,
 };
 
 function shortenPath(fullPath: string): string {

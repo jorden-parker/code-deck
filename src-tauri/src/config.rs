@@ -22,6 +22,23 @@ pub enum BrowserCheckMode {
     Off,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BudgetMode {
+    #[default]
+    Warn,
+    Stop,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelPrice {
+    pub input: f64,
+    pub output: f64,
+    pub cache_write: f64,
+    pub cache_read: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -35,6 +52,8 @@ pub struct AppConfig {
     pub token_refresh_command: Option<String>,
     #[serde(default = "default_model")]
     pub model: String,
+    #[serde(default = "default_explore_model")]
+    pub explore_model: String,
     #[serde(default = "default_effort")]
     pub effort: String,
     #[serde(default)]
@@ -43,10 +62,24 @@ pub struct AppConfig {
     pub pr_poll_seconds: u64,
     #[serde(default)]
     pub browser_check_mode: BrowserCheckMode,
+    #[serde(default)]
+    pub daily_budget_usd: Option<f64>,
+    #[serde(default)]
+    pub budget_mode: BudgetMode,
+    #[serde(default = "default_price_multiplier")]
+    pub price_multiplier: f64,
+    #[serde(default)]
+    pub auto_approve_edits: bool,
+    #[serde(default)]
+    pub auto_approve_commands: bool,
 }
 
 fn default_model() -> String {
     "sonnet".to_string()
+}
+
+fn default_explore_model() -> String {
+    "haiku".to_string()
 }
 
 fn default_effort() -> String {
@@ -57,6 +90,10 @@ fn default_poll_seconds() -> u64 {
     0 // Manual refresh by default to keep GitHub API polling polite on work machines
 }
 
+fn default_price_multiplier() -> f64 {
+    1.0
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
@@ -65,10 +102,16 @@ impl Default for AppConfig {
             api_key_command: None,
             token_refresh_command: None,
             model: default_model(),
+            explore_model: default_explore_model(),
             effort: default_effort(),
             recent_repos: Vec::new(),
             pr_poll_seconds: default_poll_seconds(),
             browser_check_mode: BrowserCheckMode::default(),
+            daily_budget_usd: None,
+            budget_mode: BudgetMode::default(),
+            price_multiplier: default_price_multiplier(),
+            auto_approve_edits: false,
+            auto_approve_commands: false,
         }
     }
 }
@@ -81,6 +124,10 @@ struct BedrockHarnessConfig {
     api_key_command: Option<String>,
     token_refresh_command: Option<String>,
     model: Option<String>,
+    explore_model: Option<String>,
+    daily_budget_usd: Option<f64>,
+    budget_mode: Option<BudgetMode>,
+    price_multiplier: Option<f64>,
 }
 
 pub fn app_home_dir() -> AppResult<PathBuf> {
@@ -107,7 +154,7 @@ fn load_bedrock_harness_defaults() -> Option<BedrockHarnessConfig> {
 pub fn load_config() -> AppResult<AppConfig> {
     let mut cfg = AppConfig::default();
 
-    // Inherit optional proxy settings from ~/.bedrock-harness/config.json if present
+    // Inherit optional proxy & budget settings from ~/.bedrock-harness/config.json if present
     if let Some(bh) = load_bedrock_harness_defaults() {
         cfg.base_url = bh.base_url;
         cfg.api_key_command = bh.api_key_command;
@@ -115,23 +162,60 @@ pub fn load_config() -> AppResult<AppConfig> {
         if let Some(m) = bh.model {
             cfg.model = m;
         }
+        if let Some(em) = bh.explore_model.filter(|s| !s.trim().is_empty()) {
+            cfg.explore_model = em;
+        }
+        if bh.daily_budget_usd.is_some() {
+            cfg.daily_budget_usd = bh.daily_budget_usd;
+        }
+        if let Some(bm) = bh.budget_mode {
+            cfg.budget_mode = bm;
+        }
+        if let Some(pm) = bh.price_multiplier {
+            cfg.price_multiplier = pm;
+        }
     }
 
     // Override with saved ~/.code-deck/config.json
     let path = config_path()?;
     if path.exists() {
         let raw = fs::read_to_string(&path)?;
-        let saved: AppConfig = serde_json::from_str(&raw)?;
+        let raw_val: serde_json::Value = serde_json::from_str(&raw)?;
+        let saved: AppConfig = serde_json::from_value(raw_val.clone())?;
+        let has_key = |key: &str| raw_val.get(key).is_some();
+
         cfg = AppConfig {
             backend: saved.backend,
             base_url: saved.base_url.or(cfg.base_url),
             api_key_command: saved.api_key_command.or(cfg.api_key_command),
             token_refresh_command: saved.token_refresh_command.or(cfg.token_refresh_command),
             model: saved.model,
+            explore_model: if has_key("exploreModel") && !saved.explore_model.trim().is_empty() {
+                saved.explore_model
+            } else {
+                cfg.explore_model
+            },
             effort: saved.effort,
             recent_repos: saved.recent_repos,
             pr_poll_seconds: saved.pr_poll_seconds,
             browser_check_mode: saved.browser_check_mode,
+            daily_budget_usd: if has_key("dailyBudgetUsd") {
+                saved.daily_budget_usd
+            } else {
+                cfg.daily_budget_usd
+            },
+            budget_mode: if has_key("budgetMode") {
+                saved.budget_mode
+            } else {
+                cfg.budget_mode
+            },
+            price_multiplier: if has_key("priceMultiplier") {
+                saved.price_multiplier
+            } else {
+                cfg.price_multiplier
+            },
+            auto_approve_edits: saved.auto_approve_edits,
+            auto_approve_commands: saved.auto_approve_commands,
         };
     }
 
@@ -154,6 +238,16 @@ pub fn load_config() -> AppResult<AppConfig> {
     if let Ok(v) = std::env::var("HARNESS_MODEL") {
         if !v.trim().is_empty() {
             cfg.model = v;
+        }
+    }
+    if let Ok(v) = std::env::var("HARNESS_DAILY_BUDGET") {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            if let Ok(limit) = trimmed.parse::<f64>() {
+                if limit.is_finite() && limit >= 0.0 {
+                    cfg.daily_budget_usd = Some(limit);
+                }
+            }
         }
     }
 
@@ -264,10 +358,19 @@ mod tests {
         let legacy_json = r#"{"backend":"claude_cli","model":"sonnet","effort":"medium"}"#;
         let parsed: AppConfig = serde_json::from_str(legacy_json).unwrap();
         assert_eq!(parsed.browser_check_mode, BrowserCheckMode::Auto);
+        assert_eq!(parsed.explore_model, "haiku");
+        assert_eq!(parsed.daily_budget_usd, None);
+        assert_eq!(parsed.budget_mode, BudgetMode::Warn);
+        assert!((parsed.price_multiplier - 1.0).abs() < f64::EPSILON);
+        assert!(!parsed.auto_approve_edits);
+        assert!(!parsed.auto_approve_commands);
 
-        let manual_json = r#"{"browserCheckMode":"manual"}"#;
+        let manual_json =
+            r#"{"browserCheckMode":"manual","budgetMode":"stop","dailyBudgetUsd":12.5}"#;
         let manual_cfg: AppConfig = serde_json::from_str(manual_json).unwrap();
         assert_eq!(manual_cfg.browser_check_mode, BrowserCheckMode::Manual);
+        assert_eq!(manual_cfg.budget_mode, BudgetMode::Stop);
+        assert_eq!(manual_cfg.daily_budget_usd, Some(12.5));
 
         let off_json = r#"{"browserCheckMode":"off"}"#;
         let off_cfg: AppConfig = serde_json::from_str(off_json).unwrap();

@@ -1,5 +1,7 @@
 export type AgentBackend = "claude_cli" | "direct_proxy";
 export type BrowserCheckMode = "auto" | "manual" | "off";
+export type BudgetMode = "warn" | "stop";
+export type ApprovalDecision = "allow" | "allow_session" | "deny";
 
 export interface GhStatus {
   installed: boolean;
@@ -21,10 +23,51 @@ export interface AppConfig {
   apiKeyCommand?: string | null;
   tokenRefreshCommand?: string | null;
   model: string;
+  exploreModel?: string;
   effort: string;
   recentRepos: string[];
   prPollSeconds: number;
   browserCheckMode?: BrowserCheckMode;
+  dailyBudgetUsd?: number | null;
+  budgetMode?: BudgetMode;
+  priceMultiplier?: number;
+  autoApproveEdits?: boolean;
+  autoApproveCommands?: boolean;
+}
+
+export interface UsageSummary {
+  todayUsd: number;
+  last7DaysUsd: number;
+  todayRequests: number;
+  todayInputTokens: number;
+  todayOutputTokens: number;
+  todayCacheReadTokens: number;
+  dailyBudgetUsd: number | null;
+  budgetMode: BudgetMode;
+  budgetExceeded: boolean;
+}
+
+export interface AgentApprovalRequest {
+  approvalId: string;
+  runId: string;
+  tool: string;
+  summary: string;
+  detail: string;
+  path?: string | null;
+  command?: string | null;
+}
+
+export interface AgentUsageEvent {
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheWriteTokens: number;
+  cacheReadTokens: number;
+  turnCostUsd: number;
+  sessionCostUsd: number;
+  todayCostUsd: number;
+  dailyBudgetUsd: number | null;
+  budgetExceeded: boolean;
 }
 
 export interface RepoInfo {

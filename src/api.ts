@@ -4,9 +4,11 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { demoApi, isDemoMode } from "./demo/demoApi";
 import type {
+  AgentApprovalRequest,
   AgentRunResult,
   AgentStreamEvent,
   AppConfig,
+  ApprovalDecision,
   BrowserCheckMode,
   BrowserCommandEvent,
   ChatMessage,
@@ -23,6 +25,7 @@ import type {
   RepoInfo,
   ReviewGuideStep,
   SavedThread,
+  UsageSummary,
   WorktreeInfo,
 } from "./types";
 
@@ -273,6 +276,19 @@ export async function cancelAgentRun(runId: string): Promise<boolean> {
   return invoke<boolean>("cancel_agent_run", { runId });
 }
 
+export async function getUsageSummary(): Promise<UsageSummary> {
+  if (isDemoMode()) return demoApi.getUsageSummary();
+  return invoke<UsageSummary>("get_usage_summary");
+}
+
+export async function resolveAgentApproval(
+  approvalId: string,
+  decision: ApprovalDecision,
+): Promise<boolean> {
+  if (isDemoMode()) return demoApi.resolveAgentApproval(approvalId, decision);
+  return invoke<boolean>("resolve_agent_approval", { approvalId, decision });
+}
+
 export async function listThreads(repoPath: string): Promise<SavedThread[]> {
   if (isDemoMode()) return demoApi.listThreads(repoPath);
   return invoke<SavedThread[]>("list_threads", { repoPath });
@@ -294,6 +310,19 @@ export async function listenAgentStream(
   if (isDemoMode()) return demoApi.listenAgentStream(handler);
   try {
     return await listen<AgentStreamEvent>("agent-stream", (event) => {
+      handler(event.payload);
+    });
+  } catch {
+    return () => {};
+  }
+}
+
+export async function listenAgentApproval(
+  handler: (event: AgentApprovalRequest) => void,
+): Promise<UnlistenFn> {
+  if (isDemoMode()) return demoApi.listenAgentApproval(handler);
+  try {
+    return await listen<AgentApprovalRequest>("agent-approval", (event) => {
       handler(event.payload);
     });
   } catch {

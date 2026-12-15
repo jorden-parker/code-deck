@@ -12,6 +12,7 @@ use url::Url;
 
 use crate::cmd::augmented_path;
 use crate::config::{validate_proxy_url, AgentBackend, AppConfig};
+use crate::cost::{self, TokenUsage};
 use crate::error::{AppError, AppResult};
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -92,7 +93,7 @@ pub struct ClaudeStreamUpdate {
 }
 
 /// Builds an HTTP client with redirects disabled so NetGuard host checks cannot be bypassed.
-pub fn build_proxy_http_client() -> AppResult<reqwest::Client> {
+pub(crate) fn build_proxy_http_client() -> AppResult<reqwest::Client> {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -100,7 +101,7 @@ pub fn build_proxy_http_client() -> AppResult<reqwest::Client> {
 }
 
 /// Validates `base_url`, appends `suffix` without duplicating `/v1`, and re-verifies the host.
-pub fn build_endpoint_url(base_url: &str, suffix: &str) -> AppResult<Url> {
+pub(crate) fn build_endpoint_url(base_url: &str, suffix: &str) -> AppResult<Url> {
     let base = validate_proxy_url(base_url)?;
     let allowed_host = base
         .host_str()
@@ -148,7 +149,7 @@ pub fn build_endpoint_url(base_url: &str, suffix: &str) -> AppResult<Url> {
     Ok(verified)
 }
 
-pub fn resolve_model_alias(model: &str) -> &str {
+pub(crate) fn resolve_model_alias(model: &str) -> &str {
     match model.trim() {
         "" | "sonnet" => "claude-sonnet-4-5-20250929",
         "opus" => "claude-opus-4-1-20250805",
@@ -207,7 +208,7 @@ pub async fn resolve_api_key(cfg: &AppConfig) -> AppResult<String> {
     Ok(trimmed.to_string())
 }
 
-async fn send_with_auth_retry<F>(
+pub(crate) async fn send_with_auth_retry<F>(
     client: &reqwest::Client,
     cfg: &AppConfig,
     build_req: F,
@@ -312,7 +313,7 @@ pub async fn list_models(cfg: &AppConfig) -> AppResult<Vec<String>> {
     }
 }
 
-fn emit_stream_event(
+pub(crate) fn emit_stream_event(
     app: &AppHandle,
     run_id: &str,
     kind: &str,
@@ -332,29 +333,126 @@ fn emit_stream_event(
     let _ = app.emit("agent-stream", &event);
 }
 
-pub fn parse_anthropic_sse_delta(line: &str) -> Option<String> {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentUsageEvent {
+    pub model: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub turn_cost_usd: f64,
+    pub session_cost_usd: f64,
+    pub today_cost_usd: f64,
+    pub daily_budget_usd: Option<f64>,
+    pub budget_exceeded: bool,
+}
+
+pub(crate) fn record_and_emit_usage(
+    app: &AppHandle,
+    cfg: &AppConfig,
+    run_id: &str,
+    model: &str,
+    usage: &TokenUsage,
+    session_cost_usd: &mut f64,
+) -> f64 {
+    let turn_cost_usd = match cost::record_usage(cfg, model, usage) {
+        Ok(record) => record.cost_usd,
+        Err(_) => cost::calculate_cost_usd(model, usage, cfg.price_multiplier),
+    };
+    *session_cost_usd += turn_cost_usd;
+
+    let summary = cost::get_usage_summary(cfg).ok();
+    let today_cost_usd = summary
+        .as_ref()
+        .map(|s| s.today_usd)
+        .unwrap_or(turn_cost_usd);
+    let daily_budget_usd = cfg.daily_budget_usd;
+    let budget_exceeded = summary
+        .as_ref()
+        .map(|s| s.budget_exceeded)
+        .unwrap_or_else(|| daily_budget_usd.is_some_and(|limit| today_cost_usd >= limit));
+
+    let payload = AgentUsageEvent {
+        model: model.to_string(),
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+        cache_write_tokens: usage.cache_write_tokens,
+        cache_read_tokens: usage.cache_read_tokens,
+        turn_cost_usd,
+        session_cost_usd: *session_cost_usd,
+        today_cost_usd,
+        daily_budget_usd,
+        budget_exceeded,
+    };
+
+    if let Ok(json_text) = serde_json::to_string(&payload) {
+        emit_stream_event(app, run_id, "usage", json_text, None, false, None);
+    }
+
+    turn_cost_usd
+}
+
+pub(crate) fn parse_sse_data_json(line: &str) -> Option<serde_json::Value> {
     let trimmed = line.trim();
     let payload = trimmed.strip_prefix("data:")?.trim();
     if payload.is_empty() || payload == "[DONE]" {
         return None;
     }
-
-    let val: serde_json::Value = serde_json::from_str(payload).ok()?;
-    if val.get("type").and_then(|t| t.as_str()) == Some("content_block_delta") {
-        return val
-            .get("delta")
-            .and_then(|d| d.get("text"))
-            .and_then(|t| t.as_str())
-            .map(ToString::to_string);
-    }
-
-    None
+    serde_json::from_str(payload).ok()
 }
 
-fn parse_anthropic_sse_error(line: &str) -> Option<String> {
-    let trimmed = line.trim();
-    let payload = trimmed.strip_prefix("data:")?.trim();
-    let val: serde_json::Value = serde_json::from_str(payload).ok()?;
+pub(crate) fn update_usage_from_sse_json(val: &serde_json::Value, usage: &mut TokenUsage) {
+    match val.get("type").and_then(|t| t.as_str()).unwrap_or("") {
+        "message_start" => {
+            if let Some(u) = val.get("message").and_then(|m| m.get("usage")) {
+                if let Some(v) = u.get("input_tokens").and_then(|n| n.as_u64()) {
+                    usage.input_tokens = v;
+                }
+                if let Some(v) = u
+                    .get("cache_creation_input_tokens")
+                    .and_then(|n| n.as_u64())
+                {
+                    usage.cache_write_tokens = v;
+                }
+                if let Some(v) = u.get("cache_read_input_tokens").and_then(|n| n.as_u64()) {
+                    usage.cache_read_tokens = v;
+                }
+                if let Some(v) = u.get("output_tokens").and_then(|n| n.as_u64()) {
+                    usage.output_tokens = v;
+                }
+            }
+        }
+        "message_delta" => {
+            if let Some(u) = val.get("usage") {
+                if let Some(v) = u.get("output_tokens").and_then(|n| n.as_u64()) {
+                    usage.output_tokens = v;
+                }
+                if usage.input_tokens == 0 {
+                    if let Some(v) = u.get("input_tokens").and_then(|n| n.as_u64()) {
+                        usage.input_tokens = v;
+                    }
+                }
+                if usage.cache_write_tokens == 0 {
+                    if let Some(v) = u
+                        .get("cache_creation_input_tokens")
+                        .and_then(|n| n.as_u64())
+                    {
+                        usage.cache_write_tokens = v;
+                    }
+                }
+                if usage.cache_read_tokens == 0 {
+                    if let Some(v) = u.get("cache_read_input_tokens").and_then(|n| n.as_u64()) {
+                        usage.cache_read_tokens = v;
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn extract_sse_error_message(val: &serde_json::Value) -> Option<String> {
     if val.get("type").and_then(|t| t.as_str()) == Some("error") {
         return val
             .get("error")
@@ -363,6 +461,20 @@ fn parse_anthropic_sse_error(line: &str) -> Option<String> {
             .or_else(|| val.get("message").and_then(|m| m.as_str()))
             .map(ToString::to_string);
     }
+    None
+}
+
+#[allow(dead_code)]
+pub fn parse_anthropic_sse_delta(line: &str) -> Option<String> {
+    let val = parse_sse_data_json(line)?;
+    if val.get("type").and_then(|t| t.as_str()) == Some("content_block_delta") {
+        return val
+            .get("delta")
+            .and_then(|d| d.get("text"))
+            .and_then(|t| t.as_str())
+            .map(ToString::to_string);
+    }
+
     None
 }
 
@@ -476,6 +588,8 @@ pub async fn run_direct_proxy_stream(
     messages: Vec<ChatMessagePayload>,
     system_prompt: Option<String>,
 ) -> AppResult<AgentRunResult> {
+    cost::check_budget(cfg)?;
+
     let base_url = cfg
         .base_url
         .as_deref()
@@ -489,15 +603,20 @@ pub async fn run_direct_proxy_stream(
 
     let url = build_endpoint_url(base_url, "/v1/messages")?;
     let client = build_proxy_http_client()?;
+    let model = resolve_model_alias(&cfg.model).to_string();
 
     let mut body = serde_json::json!({
-        "model": resolve_model_alias(&cfg.model),
+        "model": model,
         "max_tokens": DEFAULT_MAX_TOKENS,
         "stream": true,
         "messages": messages,
     });
     if let Some(sys) = system_prompt.as_deref().filter(|s| !s.trim().is_empty()) {
-        body["system"] = serde_json::Value::String(sys.to_string());
+        body["system"] = serde_json::json!([{
+            "type": "text",
+            "text": sys,
+            "cache_control": { "type": "ephemeral" }
+        }]);
     }
 
     let mut cancel_rx = cancel_reg.register(run_id).await;
@@ -532,6 +651,7 @@ pub async fn run_direct_proxy_stream(
     let mut stream = resp.bytes_stream();
     let mut byte_buf: Vec<u8> = Vec::new();
     let mut full_text = String::new();
+    let mut usage = TokenUsage::default();
 
     loop {
         tokio::select! {
@@ -549,15 +669,27 @@ pub async fn run_direct_proxy_stream(
                             let line = String::from_utf8_lossy(&line_bytes);
                             let line = line.trim_end_matches(['\r', '\n']);
 
-                            if let Some(err_msg) = parse_anthropic_sse_error(line) {
+                            let Some(val) = parse_sse_data_json(line) else {
+                                continue;
+                            };
+
+                            if let Some(err_msg) = extract_sse_error_message(&val) {
                                 cancel_reg.remove(run_id).await;
                                 emit_stream_event(app, run_id, "error", "", None, true, Some(err_msg.clone()));
                                 return Err(AppError::Message(err_msg));
                             }
 
-                            if let Some(delta) = parse_anthropic_sse_delta(line) {
-                                full_text.push_str(&delta);
-                                emit_stream_event(app, run_id, "delta", delta, None, false, None);
+                            update_usage_from_sse_json(&val, &mut usage);
+
+                            if val.get("type").and_then(|t| t.as_str()) == Some("content_block_delta") {
+                                if let Some(delta) = val
+                                    .get("delta")
+                                    .and_then(|d| d.get("text"))
+                                    .and_then(|t| t.as_str())
+                                {
+                                    full_text.push_str(delta);
+                                    emit_stream_event(app, run_id, "delta", delta, None, false, None);
+                                }
                             }
                         }
                     }
@@ -575,13 +707,37 @@ pub async fn run_direct_proxy_stream(
 
     if !byte_buf.is_empty() {
         let trailing = String::from_utf8_lossy(&byte_buf);
-        if let Some(delta) = parse_anthropic_sse_delta(trailing.trim()) {
-            full_text.push_str(&delta);
-            emit_stream_event(app, run_id, "delta", delta, None, false, None);
+        if let Some(val) = parse_sse_data_json(trailing.trim()) {
+            if let Some(err_msg) = extract_sse_error_message(&val) {
+                cancel_reg.remove(run_id).await;
+                emit_stream_event(app, run_id, "error", "", None, true, Some(err_msg.clone()));
+                return Err(AppError::Message(err_msg));
+            }
+            update_usage_from_sse_json(&val, &mut usage);
+            if val.get("type").and_then(|t| t.as_str()) == Some("content_block_delta") {
+                if let Some(delta) = val
+                    .get("delta")
+                    .and_then(|d| d.get("text"))
+                    .and_then(|t| t.as_str())
+                {
+                    full_text.push_str(delta);
+                    emit_stream_event(app, run_id, "delta", delta, None, false, None);
+                }
+            }
         }
     }
 
     cancel_reg.remove(run_id).await;
+
+    if usage.input_tokens > 0
+        || usage.output_tokens > 0
+        || usage.cache_write_tokens > 0
+        || usage.cache_read_tokens > 0
+    {
+        let mut session_cost = 0.0;
+        record_and_emit_usage(app, cfg, run_id, &model, &usage, &mut session_cost);
+    }
+
     emit_stream_event(app, run_id, "done", "", None, true, None);
 
     Ok(AgentRunResult {

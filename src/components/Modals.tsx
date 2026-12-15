@@ -12,6 +12,7 @@ import type {
   AgentBackend,
   AppConfig,
   BrowserCheckMode,
+  BudgetMode,
   EnvironmentStatus,
   WorktreeInfo,
 } from "../types";
@@ -84,10 +85,19 @@ export function SettingsDialog({ open, config, envStatus, onSave, onClose }: Set
   const [apiKeyCommand, setApiKeyCommand] = useState(config.apiKeyCommand ?? "");
   const [tokenRefreshCommand, setTokenRefreshCommand] = useState(config.tokenRefreshCommand ?? "");
   const [model, setModel] = useState(config.model);
+  const [exploreModel, setExploreModel] = useState(config.exploreModel ?? "haiku");
   const [effort, setEffort] = useState(config.effort);
   const [prPollSeconds, setPrPollSeconds] = useState(config.prPollSeconds);
   const [browserCheckMode, setBrowserCheckMode] = useState<BrowserCheckMode>(
     config.browserCheckMode ?? "auto",
+  );
+  const [dailyBudgetInput, setDailyBudgetInput] = useState(
+    config.dailyBudgetUsd != null ? String(config.dailyBudgetUsd) : "",
+  );
+  const [budgetMode, setBudgetMode] = useState<BudgetMode>(config.budgetMode ?? "warn");
+  const [autoApproveEdits, setAutoApproveEdits] = useState(config.autoApproveEdits ?? false);
+  const [autoApproveCommands, setAutoApproveCommands] = useState(
+    config.autoApproveCommands ?? false,
   );
   const [proxyModels, setProxyModels] = useState<string[]>([]);
   const [fetchingModels, setFetchingModels] = useState(false);
@@ -101,9 +111,14 @@ export function SettingsDialog({ open, config, envStatus, onSave, onClose }: Set
       setApiKeyCommand(config.apiKeyCommand ?? "");
       setTokenRefreshCommand(config.tokenRefreshCommand ?? "");
       setModel(config.model);
+      setExploreModel(config.exploreModel ?? "haiku");
       setEffort(config.effort);
       setPrPollSeconds(config.prPollSeconds);
       setBrowserCheckMode(config.browserCheckMode ?? "auto");
+      setDailyBudgetInput(config.dailyBudgetUsd != null ? String(config.dailyBudgetUsd) : "");
+      setBudgetMode(config.budgetMode ?? "warn");
+      setAutoApproveEdits(config.autoApproveEdits ?? false);
+      setAutoApproveCommands(config.autoApproveCommands ?? false);
       setError(null);
     }
   }, [open, config]);
@@ -126,6 +141,17 @@ export function SettingsDialog({ open, config, envStatus, onSave, onClose }: Set
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
+    const trimmedBudget = dailyBudgetInput.trim();
+    let parsedBudget: number | null = null;
+    if (trimmedBudget !== "") {
+      const numericBudget = Number(trimmedBudget);
+      if (!Number.isFinite(numericBudget) || numericBudget <= 0) {
+        setError("Daily budget must be greater than $0.00 (or leave blank for unlimited).");
+        return;
+      }
+      parsedBudget = numericBudget;
+    }
+
     setSaving(true);
     setError(null);
     try {
@@ -136,9 +162,15 @@ export function SettingsDialog({ open, config, envStatus, onSave, onClose }: Set
         apiKeyCommand: apiKeyCommand.trim() || null,
         tokenRefreshCommand: tokenRefreshCommand.trim() || null,
         model: model.trim() || "sonnet",
+        exploreModel: exploreModel.trim() || "haiku",
         effort,
         prPollSeconds,
         browserCheckMode,
+        dailyBudgetUsd: parsedBudget,
+        budgetMode,
+        priceMultiplier: config.priceMultiplier ?? 1,
+        autoApproveEdits,
+        autoApproveCommands,
       });
       onClose();
     } catch (err) {
@@ -226,6 +258,21 @@ export function SettingsDialog({ open, config, envStatus, onSave, onClose }: Set
           </div>
         </div>
 
+        <div className="field-group">
+          <label htmlFor="settings-explore-model">Explore / Fast Model</label>
+          <input
+            id="settings-explore-model"
+            type="text"
+            value={exploreModel}
+            onChange={(e) => setExploreModel(e.target.value)}
+            list="settings-model-options"
+            placeholder="haiku"
+          />
+          <span className="field-hint">
+            Used for read-heavy exploration and context compaction to keep costs low
+          </span>
+        </div>
+
         <div className="field-row two-col">
           <div className="field-group">
             <label htmlFor="settings-effort">Reasoning Effort</label>
@@ -261,6 +308,55 @@ export function SettingsDialog({ open, config, envStatus, onSave, onClose }: Set
             <option value="manual">Manual only</option>
             <option value="off">Off</option>
           </select>
+        </div>
+
+        <div className="field-row two-col">
+          <div className="field-group">
+            <label htmlFor="settings-daily-budget">Daily Budget (USD)</label>
+            <input
+              id="settings-daily-budget"
+              type="number"
+              min="0"
+              step="0.01"
+              value={dailyBudgetInput}
+              onChange={(e) => setDailyBudgetInput(e.target.value)}
+              placeholder="Unlimited"
+            />
+          </div>
+
+          <div className="field-group">
+            <label htmlFor="settings-budget-mode">When Budget Reached</label>
+            <select
+              id="settings-budget-mode"
+              value={budgetMode}
+              onChange={(e) => setBudgetMode(e.target.value as BudgetMode)}
+            >
+              <option value="warn">Warn</option>
+              <option value="stop">Stop</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="field-group">
+          <span className="field-group-label">Direct Proxy Agent Approvals</span>
+          <div className="checkbox-row">
+            <input
+              id="settings-auto-approve-edits"
+              type="checkbox"
+              checked={autoApproveEdits}
+              onChange={(e) => setAutoApproveEdits(e.target.checked)}
+            />
+            <label htmlFor="settings-auto-approve-edits">Auto-approve file edits</label>
+          </div>
+          <div className="checkbox-row">
+            <input
+              id="settings-auto-approve-commands"
+              type="checkbox"
+              checked={autoApproveCommands}
+              onChange={(e) => setAutoApproveCommands(e.target.checked)}
+            />
+            <label htmlFor="settings-auto-approve-commands">Auto-approve shell commands</label>
+          </div>
         </div>
 
         {envStatus && (

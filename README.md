@@ -101,11 +101,11 @@ Avoid unverified third-party binaries by building the native app locally:
 ### 2. Connecting to a Corporate Claude / Bedrock Proxy
 
 - **Option A — `claude` CLI mode (default):** Works out of the box if `claude` is already configured with your corporate proxy environment variables (`ANTHROPIC_BASE_URL`, etc.). When `ANTHROPIC_BASE_URL` is unset, Code Deck automatically removes stale `ANTHROPIC_API_KEY` env vars so your `claude.ai` OAuth login isn't overridden; when `ANTHROPIC_BASE_URL` _is_ set, your proxy environment variables pass through untouched.
-- **Option B — Direct Anthropic / Bedrock Proxy mode:** Open **Settings** and switch **Agent Backend** to **Direct Anthropic / Bedrock Proxy** (or reuse `~/.bedrock-harness/config.json` / env vars `HARNESS_BASE_URL`, `HARNESS_API_KEY_COMMAND`, `HARNESS_TOKEN_REFRESH_COMMAND`, and `ANTHROPIC_API_KEY`):
-  - Keys are kept in memory only and never written to disk.
-  - Requests send both `Authorization: Bearer` and `x-api-key` headers.
-  - A `401` response automatically runs `HARNESS_TOKEN_REFRESH_COMMAND` and retries once.
-  - Rust enforces a strict host allowlist matching `HARNESS_BASE_URL` with HTTP redirects disabled.
+- **Option B — Direct Anthropic / Bedrock Proxy mode (standalone, zero CLI required):** Open **Settings** and switch **Agent Backend** to **Direct Anthropic / Bedrock Proxy** (or reuse `~/.bedrock-harness/config.json` / env vars `HARNESS_BASE_URL`, `HARNESS_API_KEY_COMMAND`, `HARNESS_TOKEN_REFRESH_COMMAND`, and `ANTHROPIC_API_KEY`):
+  - **Built-in cost-aware Rust agent loop:** Runs repo-sandboxed `read_file` / `edit_file` / `write_file` / `list_files` / `grep_files` / `run_command` tools and all 8 `browser_*` self-review tools directly in-process — no `claude` CLI needed.
+  - **Approval-gated actions:** Edits and shell commands pause for inline **Approve / Approve for session / Deny** confirmation in Agent Chat (optional auto-approve toggles in Settings).
+  - **Lower token spend:** Uses a tiny baseline prompt (~700 tokens), Anthropic prompt caching (`cache_control: { type: "ephemeral" }`), cheaper-model `explore` sub-calls & history compaction (`exploreModel`, e.g. `haiku`), live session/daily cost tracking (`~/.code-deck/usage.jsonl`), and an optional daily USD budget (`Warn` / `Stop`).
+  - Keys are kept in memory only and never written to disk; requests send both `Authorization: Bearer` and `x-api-key`, retry once after `HARNESS_TOKEN_REFRESH_COMMAND` on `401`, and enforce a strict Rust host allowlist with HTTP redirects disabled.
 
 ### 3. What Corporate IT / DLP / Audit Logs See & Guardrails
 
