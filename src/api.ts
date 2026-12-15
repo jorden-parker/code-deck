@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { demoApi, isDemoMode } from "./demo/demoApi";
 import type {
   AgentRunResult,
   AgentStreamEvent,
@@ -21,6 +22,8 @@ import type {
   SavedThread,
   WorktreeInfo,
 } from "./types";
+
+export { isDemoMode };
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -47,22 +50,27 @@ export function formatError(err: unknown): string {
 }
 
 export async function getEnvironmentStatus(): Promise<EnvironmentStatus> {
+  if (isDemoMode()) return demoApi.getEnvironmentStatus();
   return invoke<EnvironmentStatus>("get_environment_status");
 }
 
 export async function getConfig(): Promise<AppConfig> {
+  if (isDemoMode()) return demoApi.getConfig();
   return invoke<AppConfig>("get_config");
 }
 
 export async function updateConfig(config: AppConfig): Promise<AppConfig> {
+  if (isDemoMode()) return demoApi.updateConfig(config);
   return invoke<AppConfig>("update_config", { config });
 }
 
 export async function inspectRepo(path: string): Promise<RepoInfo> {
+  if (isDemoMode()) return demoApi.inspectRepo(path);
   return invoke<RepoInfo>("inspect_repo", { path });
 }
 
 export async function listWorktrees(repoPath: string): Promise<WorktreeInfo[]> {
+  if (isDemoMode()) return demoApi.listWorktrees();
   return invoke<WorktreeInfo[]>("list_worktrees", { repoPath });
 }
 
@@ -72,6 +80,9 @@ export async function createWorktree(
   baseRef?: string | null,
 ): Promise<WorktreeInfo> {
   const trimmedBase = baseRef?.trim();
+  if (isDemoMode()) {
+    return demoApi.createWorktree(repoPath, branch, trimmedBase ? trimmedBase : null);
+  }
   return invoke<WorktreeInfo>("create_worktree", {
     repoPath,
     branch,
@@ -84,10 +95,12 @@ export async function removeWorktree(
   worktreePath: string,
   force = false,
 ): Promise<void> {
+  if (isDemoMode()) return demoApi.removeWorktree(repoPath, worktreePath);
   return invoke<void>("remove_worktree", { repoPath, worktreePath, force });
 }
 
 export async function getLocalDiff(repoPath: string): Promise<LocalDiffSummary> {
+  if (isDemoMode()) return demoApi.getLocalDiff();
   return invoke<LocalDiffSummary>("get_local_diff", { repoPath });
 }
 
@@ -97,6 +110,7 @@ export async function commitAndPush(
   stageAll: boolean,
   push: boolean,
 ): Promise<string> {
+  if (isDemoMode()) return demoApi.commitAndPush(repoPath, message, stageAll, push);
   return invoke<string>("commit_and_push", {
     repoPath,
     message,
@@ -106,18 +120,22 @@ export async function commitAndPush(
 }
 
 export async function listPrs(repoPath: string, state: PrStateFilter): Promise<PrSummary[]> {
+  if (isDemoMode()) return demoApi.listPrs(repoPath, state);
   return invoke<PrSummary[]>("list_prs", { repoPath, state });
 }
 
 export async function getPrDetail(repoPath: string, number: number): Promise<PrDetail> {
+  if (isDemoMode()) return demoApi.getPrDetail(repoPath, number);
   return invoke<PrDetail>("get_pr_detail", { repoPath, number });
 }
 
 export async function getPrFailedLogs(repoPath: string, number: number): Promise<string> {
+  if (isDemoMode()) return demoApi.getPrFailedLogs(repoPath, number);
   return invoke<string>("get_pr_failed_logs", { repoPath, number });
 }
 
 export async function checkoutPrWorktree(repoPath: string, number: number): Promise<WorktreeInfo> {
+  if (isDemoMode()) return demoApi.checkoutPrWorktree(repoPath, number);
   return invoke<WorktreeInfo>("checkout_pr_worktree", { repoPath, number });
 }
 
@@ -129,6 +147,9 @@ export async function createPr(
   draft: boolean,
 ): Promise<string> {
   const trimmedBase = base?.trim();
+  if (isDemoMode()) {
+    return demoApi.createPr(repoPath, title, body, trimmedBase ? trimmedBase : null, draft);
+  }
   return invoke<string>("create_pr", {
     repoPath,
     title,
@@ -143,6 +164,7 @@ export async function mergePr(
   number: number,
   method: PrMergeMethod,
 ): Promise<string> {
+  if (isDemoMode()) return demoApi.mergePr(repoPath, number, method);
   return invoke<string>("merge_pr", { repoPath, number, method });
 }
 
@@ -152,18 +174,22 @@ export async function submitPrReview(
   event: PrReviewEvent,
   body: string,
 ): Promise<string> {
+  if (isDemoMode()) return demoApi.submitPrReview(repoPath, number, event, body);
   return invoke<string>("submit_pr_review", { repoPath, number, event, body });
 }
 
 export async function listModels(): Promise<string[]> {
+  if (isDemoMode()) return demoApi.listModels();
   return invoke<string[]>("list_models");
 }
 
 export async function discoverLocalPorts(): Promise<LocalPortInfo[]> {
+  if (isDemoMode()) return demoApi.discoverLocalPorts();
   return invoke<LocalPortInfo[]>("discover_local_ports");
 }
 
 export async function validatePreviewUrl(rawUrl: string): Promise<string> {
+  if (isDemoMode()) return demoApi.validatePreviewUrl(rawUrl);
   return invoke<string>("validate_preview_url", { rawUrl });
 }
 
@@ -172,6 +198,7 @@ export async function explainPr(
   number: number,
   runId: string,
 ): Promise<AgentRunResult> {
+  if (isDemoMode()) return demoApi.explainPr(repoPath, number, runId);
   return invoke<AgentRunResult>("explain_pr", { repoPath, number, runId });
 }
 
@@ -180,6 +207,7 @@ export async function generatePrReviewGuide(
   number: number,
   runId: string,
 ): Promise<ReviewGuideStep[]> {
+  if (isDemoMode()) return demoApi.generatePrReviewGuide(repoPath, number);
   return invoke<ReviewGuideStep[]>("generate_pr_review_guide", {
     repoPath,
     number,
@@ -193,6 +221,7 @@ export async function draftPrContent(
   runId: string,
 ): Promise<DraftPrContent> {
   const trimmedBase = baseRef?.trim();
+  if (isDemoMode()) return demoApi.draftPrContent();
   return invoke<DraftPrContent>("draft_pr_content", {
     repoPath,
     baseRef: trimmedBase ? trimmedBase : null,
@@ -207,28 +236,34 @@ export async function runAgentTurn(params: {
   history: ChatMessage[];
   resumeSessionId: string | null;
 }): Promise<AgentRunResult> {
+  if (isDemoMode()) return demoApi.runAgentTurn(params);
   return invoke<AgentRunResult>("run_agent_turn", params);
 }
 
 export async function cancelAgentRun(runId: string): Promise<boolean> {
+  if (isDemoMode()) return demoApi.cancelAgentRun(runId);
   return invoke<boolean>("cancel_agent_run", { runId });
 }
 
 export async function listThreads(repoPath: string): Promise<SavedThread[]> {
+  if (isDemoMode()) return demoApi.listThreads(repoPath);
   return invoke<SavedThread[]>("list_threads", { repoPath });
 }
 
 export async function saveThread(thread: SavedThread): Promise<void> {
+  if (isDemoMode()) return demoApi.saveThread(thread);
   return invoke<void>("save_thread", { thread });
 }
 
 export async function deleteThread(threadId: string): Promise<void> {
+  if (isDemoMode()) return demoApi.deleteThread(threadId);
   return invoke<void>("delete_thread", { threadId });
 }
 
 export async function listenAgentStream(
   handler: (event: AgentStreamEvent) => void,
 ): Promise<UnlistenFn> {
+  if (isDemoMode()) return demoApi.listenAgentStream(handler);
   try {
     return await listen<AgentStreamEvent>("agent-stream", (event) => {
       handler(event.payload);
@@ -239,6 +274,7 @@ export async function listenAgentStream(
 }
 
 export async function pickRepoDirectory(): Promise<string | null> {
+  if (isDemoMode()) return demoApi.pickRepoDirectory();
   try {
     const selected = await open({
       directory: true,
@@ -261,6 +297,7 @@ export async function pickRepoDirectory(): Promise<string | null> {
 export async function openExternalUrl(url: string): Promise<void> {
   const trimmed = url.trim();
   if (!trimmed) return;
+  if (isDemoMode()) return demoApi.openExternalUrl(trimmed);
   try {
     await openUrl(trimmed);
   } catch {
