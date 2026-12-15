@@ -12,6 +12,7 @@ import type {
   PrReviewEvent,
   PrStateFilter,
   PrSummary,
+  PreviewProxyTarget,
   RepoInfo,
   ReviewGuideStep,
   SavedThread,
@@ -920,6 +921,18 @@ export const demoApi = {
     }
 
     return parsed.toString();
+  },
+
+  async getPreviewProxyUrl(targetUrl: string): Promise<PreviewProxyTarget> {
+    const validated = await this.validatePreviewUrl(targetUrl);
+    const nonce =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `nonce-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    return {
+      proxyUrl: `/__codedeck_preview?target=${encodeURIComponent(validated)}&nonce=${encodeURIComponent(nonce)}`,
+      nonce,
+    };
   },
 
   async explainPr(_repoPath: string, number: number, runId: string): Promise<AgentRunResult> {

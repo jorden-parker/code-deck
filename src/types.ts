@@ -183,3 +183,42 @@ export interface ExternalPromptRequest {
   text: string;
   autoSend?: boolean;
 }
+
+export interface PickedElementRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface PickedElementStyles {
+  color: string;
+  backgroundColor: string;
+  fontSize: string;
+  padding: string;
+  display: string;
+}
+
+export interface PickedElement {
+  selector: string;
+  tagName: string;
+  id: string;
+  className: string;
+  text: string;
+  htmlSnippet: string;
+  rect: PickedElementRect;
+  styles: PickedElementStyles;
+  pathname: string;
+}
+
+export interface ElementComment {
+  id: string;
+  element: PickedElement;
+  comment: string;
+  createdAt: string;
+}
+
+export interface PreviewProxyTarget {
+  proxyUrl: string;
+  nonce: string;
+}

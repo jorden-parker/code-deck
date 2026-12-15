@@ -17,6 +17,7 @@ import type {
   PrReviewEvent,
   PrStateFilter,
   PrSummary,
+  PreviewProxyTarget,
   RepoInfo,
   ReviewGuideStep,
   SavedThread,
@@ -191,6 +192,11 @@ export async function discoverLocalPorts(): Promise<LocalPortInfo[]> {
 export async function validatePreviewUrl(rawUrl: string): Promise<string> {
   if (isDemoMode()) return demoApi.validatePreviewUrl(rawUrl);
   return invoke<string>("validate_preview_url", { rawUrl });
+}
+
+export async function getPreviewProxyUrl(targetUrl: string): Promise<PreviewProxyTarget> {
+  if (isDemoMode()) return demoApi.getPreviewProxyUrl(targetUrl);
+  return invoke<PreviewProxyTarget>("get_preview_proxy_url", { targetUrl });
 }
 
 export async function explainPr(

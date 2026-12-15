@@ -11,6 +11,7 @@ use crate::config::{
 use crate::error::{AppError, AppResult};
 use crate::github::{GhStatus, PrDetail, PrSummary};
 use crate::ports::LocalPortInfo;
+use crate::preview_proxy::{PreviewProxyState, PreviewProxyTarget};
 use crate::prompts::{
     build_address_comments_prompt, build_draft_pr_prompt, build_explain_pr_prompt,
     build_fix_ci_prompt, build_review_guide_prompt, parse_review_guide_steps, ReviewGuideStep,
@@ -26,6 +27,7 @@ mod error;
 mod git;
 mod github;
 mod ports;
+mod preview_proxy;
 mod prompts;
 mod proxy;
 
@@ -264,6 +266,14 @@ fn validate_preview_url(raw_url: String) -> AppResult<String> {
 }
 
 #[tauri::command]
+async fn get_preview_proxy_url(
+    state: State<'_, PreviewProxyState>,
+    target_url: String,
+) -> AppResult<PreviewProxyTarget> {
+    state.get_proxy_url(&target_url).await
+}
+
+#[tauri::command]
 async fn explain_pr(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -440,6 +450,7 @@ pub fn run() {
         .manage(AppState {
             cancels: CancelRegistry::new(),
         })
+        .manage(PreviewProxyState::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
@@ -462,6 +473,7 @@ pub fn run() {
             list_models,
             discover_local_ports,
             validate_preview_url,
+            get_preview_proxy_url,
             explain_pr,
             generate_pr_review_guide,
             draft_pr_content,

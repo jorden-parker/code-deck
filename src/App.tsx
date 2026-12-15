@@ -304,6 +304,7 @@ export function App() {
   useEffect(() => {
     if (!showChat && !showPreview) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
       if (event.key === "Escape" && !settingsOpen && !newWorktreeOpen && !createPrOpen) {
         setShowChat(false);
         setShowPreview(false);
@@ -602,7 +603,7 @@ export function App() {
                 onNotify={notify}
               />
             )}
-            {showPreview && <LocalBrowserPane />}
+            {showPreview && <LocalBrowserPane onSendToAgent={handleSendToAgent} />}
           </aside>
         )}
       </div>
