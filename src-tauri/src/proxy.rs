@@ -598,6 +598,7 @@ pub fn build_claude_cli_args(
     resume_session_id: Option<&str>,
     mcp_config_json: Option<&str>,
     allowed_tools: &[&str],
+    append_system_prompt: Option<&str>,
 ) -> Vec<String> {
     let mut args: Vec<String> = vec![
         "-p".to_string(),
@@ -625,6 +626,13 @@ pub fn build_claude_cli_args(
             }
         }
     }
+    if let Some(sys) = append_system_prompt
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        args.push("--append-system-prompt".to_string());
+        args.push(sys.to_string());
+    }
     args
 }
 
@@ -639,6 +647,7 @@ pub async fn run_claude_cli_stream(
     resume_session_id: Option<&str>,
     mcp_config_json: Option<&str>,
     allowed_tools: &[&str],
+    append_system_prompt: Option<&str>,
 ) -> AppResult<AgentRunResult> {
     let args = build_claude_cli_args(
         cfg,
@@ -646,6 +655,7 @@ pub async fn run_claude_cli_stream(
         resume_session_id,
         mcp_config_json,
         allowed_tools,
+        append_system_prompt,
     );
 
     let mut cmd = Command::new("claude");
@@ -885,7 +895,19 @@ pub async fn run_oneshot_prompt(
             run_direct_proxy_stream(app, cfg, cancel_reg, run_id, messages, None).await
         }
         AgentBackend::ClaudeCli => {
-            run_claude_cli_stream(app, cfg, cancel_reg, run_id, cwd, prompt, None, None, &[]).await
+            run_claude_cli_stream(
+                app,
+                cfg,
+                cancel_reg,
+                run_id,
+                cwd,
+                prompt,
+                None,
+                None,
+                &[],
+                None,
+            )
+            .await
         }
     }
 }
@@ -966,9 +988,13 @@ mod tests {
     #[test]
     fn builds_claude_cli_args_with_optional_mcp_config() {
         let cfg = AppConfig::default();
-        let without_mcp = build_claude_cli_args(&cfg, "hello", None, None, &[]);
+        let without_mcp = build_claude_cli_args(&cfg, "hello", None, None, &[], None);
         assert!(!without_mcp.contains(&"--mcp-config".to_string()));
         assert!(!without_mcp.contains(&"--allowedTools".to_string()));
+        assert!(!without_mcp.contains(&"--append-system-prompt".to_string()));
+
+        let blank_sys = build_claude_cli_args(&cfg, "hello", None, None, &[], Some("   "));
+        assert!(!blank_sys.contains(&"--append-system-prompt".to_string()));
 
         let with_mcp = build_claude_cli_args(
             &cfg,
@@ -976,6 +1002,7 @@ mod tests {
             Some("sess-1"),
             Some("{\"mcpServers\":{}}"),
             &["mcp__codedeck_browser__browser_snapshot"],
+            Some("Verify UI at http://localhost:5173/"),
         );
         assert!(with_mcp.windows(2).any(|w| w == ["--resume", "sess-1"]));
         assert!(with_mcp
@@ -984,5 +1011,10 @@ mod tests {
         assert!(with_mcp
             .windows(2)
             .any(|w| w == ["--allowedTools", "mcp__codedeck_browser__browser_snapshot"]));
+        assert!(with_mcp.windows(2).any(|w| w
+            == [
+                "--append-system-prompt",
+                "Verify UI at http://localhost:5173/"
+            ]));
     }
 }

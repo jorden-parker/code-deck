@@ -10,18 +10,48 @@ import {
   runAgentTurn,
   saveThread,
 } from "../api";
-import type { AppConfig, ChatMessage, ExternalPromptRequest, SavedThread } from "../types";
+import type {
+  AppConfig,
+  BrowserCheckMode,
+  ChatMessage,
+  ExternalPromptRequest,
+  SavedThread,
+} from "../types";
 import { MarkdownView } from "../utils/markdown";
 
 interface AgentChatProps {
   repoPath: string;
   config: AppConfig;
   models: string[];
+  activePreviewUrl: string | null;
   externalPrompt: ExternalPromptRequest | null;
   onConsumeExternalPrompt: () => void;
   onModelChange: (model: string) => void;
+  onBrowserCheckModeChange: (mode: BrowserCheckMode) => void;
   onNotify: (message: string, kind?: "info" | "success" | "error") => void;
 }
+
+const BROWSER_CHECK_OPTIONS: ReadonlyArray<{
+  value: BrowserCheckMode;
+  label: string;
+  title: string;
+}> = [
+  {
+    value: "auto",
+    label: "Auto",
+    title: "Auto: verify UI edits automatically when a dev server is running",
+  },
+  {
+    value: "manual",
+    label: "Manual",
+    title: "Manual: only open preview when asked",
+  },
+  {
+    value: "off",
+    label: "Off",
+    title: "Off: disable browser tools",
+  },
+];
 
 function createEmptyThread(repoPath: string): SavedThread {
   const now = new Date().toISOString();
@@ -47,9 +77,11 @@ export function AgentChat({
   repoPath,
   config,
   models,
+  activePreviewUrl,
   externalPrompt,
   onConsumeExternalPrompt,
   onModelChange,
+  onBrowserCheckModeChange,
   onNotify,
 }: AgentChatProps) {
   const [threads, setThreads] = useState<SavedThread[]>([]);
@@ -60,11 +92,7 @@ export function AgentChat({
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [streamingText, setStreamingText] = useState("");
   const [toolBadges, setToolBadges] = useState<string[]>([]);
-  const [enableBrowserTools, setEnableBrowserTools] = useState(
-    () => config.backend === "claude_cli",
-  );
 
-  const prevBackendRef = useRef(config.backend);
   const activeRunIdRef = useRef<string | null>(null);
   const streamingTextRef = useRef<string>("");
   const lastConsumedPromptIdRef = useRef<string | null>(null);
@@ -79,14 +107,9 @@ export function AgentChat({
     activeRunIdRef.current = activeRunId;
   }, [activeRunId]);
 
-  useEffect(() => {
-    if (prevBackendRef.current !== config.backend) {
-      prevBackendRef.current = config.backend;
-      setEnableBrowserTools(config.backend === "claude_cli");
-    }
-  }, [config.backend]);
-
-  const effectiveBrowserTools = config.backend === "claude_cli" && enableBrowserTools;
+  const isClaudeCli = config.backend === "claude_cli";
+  const browserCheckMode: BrowserCheckMode = config.browserCheckMode ?? "auto";
+  const effectiveBrowserTools = isClaudeCli && browserCheckMode !== "off";
 
   const loadRepoThreads = useCallback(async () => {
     setThreadsLoaded(false);
@@ -205,6 +228,8 @@ export function AgentChat({
           history: baseThread.messages,
           resumeSessionId: baseThread.sessionId,
           enableBrowserTools: effectiveBrowserTools,
+          browserCheckMode,
+          activePreviewUrl,
         });
 
         const assistantMsg: ChatMessage = {
@@ -234,7 +259,15 @@ export function AgentChat({
         setStreamingText("");
       }
     },
-    [activeThread, effectiveBrowserTools, onNotify, repoPath, running],
+    [
+      activePreviewUrl,
+      activeThread,
+      browserCheckMode,
+      effectiveBrowserTools,
+      onNotify,
+      repoPath,
+      running,
+    ],
   );
 
   useEffect(() => {
@@ -363,21 +396,35 @@ export function AgentChat({
           </select>
         </div>
 
-        <button
-          type="button"
-          className={`chat-tools-toggle ${effectiveBrowserTools ? "is-enabled" : ""}`}
-          aria-pressed={effectiveBrowserTools}
-          onClick={() => setEnableBrowserTools((prev) => !prev)}
-          disabled={running || config.backend !== "claude_cli"}
+        <div
+          className={`browser-mode-group ${!isClaudeCli ? "is-disabled" : ""}`}
+          role="group"
+          aria-label="Browser self-check mode"
           title={
-            config.backend === "claude_cli"
-              ? "Allow Claude to inspect and interact with Localhost Preview"
-              : "Browser tools require the Claude CLI backend"
+            isClaudeCli
+              ? "Browser self-check mode"
+              : "Browser tools require Claude CLI backend (Review Page still works manually)"
           }
         >
-          <Globe size={12} aria-hidden="true" />
-          <span>Browser tools</span>
-        </button>
+          <Globe size={12} className="browser-mode-icon" aria-hidden="true" />
+          {BROWSER_CHECK_OPTIONS.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              className="browser-mode-btn"
+              aria-pressed={browserCheckMode === option.value}
+              onClick={() => onBrowserCheckModeChange(option.value)}
+              disabled={running || !isClaudeCli}
+              title={
+                isClaudeCli
+                  ? option.title
+                  : "Requires Claude CLI backend (Review Page still works manually)"
+              }
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="chat-messages" aria-live="polite">

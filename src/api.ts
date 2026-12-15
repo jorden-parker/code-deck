@@ -7,6 +7,7 @@ import type {
   AgentRunResult,
   AgentStreamEvent,
   AppConfig,
+  BrowserCheckMode,
   BrowserCommandEvent,
   ChatMessage,
   DraftPrContent,
@@ -243,11 +244,27 @@ export async function runAgentTurn(params: {
   history: ChatMessage[];
   resumeSessionId: string | null;
   enableBrowserTools?: boolean;
+  browserCheckMode?: BrowserCheckMode;
+  activePreviewUrl?: string | null;
 }): Promise<AgentRunResult> {
-  if (isDemoMode()) return demoApi.runAgentTurn(params);
+  const browserCheckMode =
+    params.browserCheckMode ?? (params.enableBrowserTools === false ? "off" : "auto");
+  const enableBrowserTools = params.enableBrowserTools ?? browserCheckMode !== "off";
+  const activePreviewUrl = params.activePreviewUrl ?? null;
+
+  if (isDemoMode()) {
+    return demoApi.runAgentTurn({
+      ...params,
+      enableBrowserTools,
+      browserCheckMode,
+      activePreviewUrl,
+    });
+  }
   return invoke<AgentRunResult>("run_agent_turn", {
     ...params,
-    enableBrowserTools: params.enableBrowserTools ?? true,
+    enableBrowserTools,
+    browserCheckMode,
+    activePreviewUrl,
   });
 }
 

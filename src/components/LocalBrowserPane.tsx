@@ -49,6 +49,7 @@ export interface LocalBrowserPaneHandle {
 
 interface LocalBrowserPaneProps {
   onSendToAgent?: (prompt: string, autoSend?: boolean) => void;
+  onActiveUrlChange?: (url: string | null) => void;
   hidden?: boolean;
 }
 
@@ -138,8 +139,75 @@ function mergeConsoleIntoSnapshot(
   };
 }
 
+function formatAgentCommandStatus(cmd: BrowserCommandEvent): string {
+  switch (cmd.action) {
+    case "navigate": {
+      const rawTarget =
+        typeof cmd.payload.url === "string"
+          ? cmd.payload.url
+          : typeof cmd.payload.target === "string"
+            ? cmd.payload.target
+            : "";
+      let path = "/";
+      const trimmed = rawTarget.trim();
+      if (trimmed) {
+        try {
+          const parsed = new URL(trimmed);
+          path = `${parsed.pathname || "/"}${parsed.search || ""}`;
+        } catch {
+          path = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+        }
+      }
+      return `Agent · navigating to ${path}…`;
+    }
+    case "snapshot":
+      return "Agent · inspecting DOM & console…";
+    case "click": {
+      const selector =
+        typeof cmd.payload.selector === "string" && cmd.payload.selector.trim()
+          ? cmd.payload.selector.trim()
+          : "element";
+      return `Agent · clicking ${selector}…`;
+    }
+    case "fill": {
+      const selector =
+        typeof cmd.payload.selector === "string" && cmd.payload.selector.trim()
+          ? cmd.payload.selector.trim()
+          : "input";
+      return `Agent · filling ${selector}…`;
+    }
+    case "inspect_element": {
+      const selector =
+        typeof cmd.payload.selector === "string" && cmd.payload.selector.trim()
+          ? cmd.payload.selector.trim()
+          : "element";
+      return `Agent · inspecting ${selector}…`;
+    }
+    case "set_viewport": {
+      let viewportLabel = "custom";
+      try {
+        const mode = resolveViewportFromPayload(cmd.payload);
+        viewportLabel = mode === "full" ? "desktop" : mode;
+      } catch {
+        const raw =
+          typeof cmd.payload.viewport === "string"
+            ? cmd.payload.viewport
+            : typeof cmd.payload.mode === "string"
+              ? cmd.payload.mode
+              : "";
+        if (raw.trim()) viewportLabel = raw.trim();
+      }
+      return `Agent · testing ${viewportLabel} viewport…`;
+    }
+    case "reload":
+      return "Agent · reloading preview…";
+    default:
+      return "Agent · checking preview…";
+  }
+}
+
 export const LocalBrowserPane = forwardRef<LocalBrowserPaneHandle, LocalBrowserPaneProps>(
-  function LocalBrowserPane({ onSendToAgent, hidden = false }, ref) {
+  function LocalBrowserPane({ onSendToAgent, onActiveUrlChange, hidden = false }, ref) {
     const [ports, setPorts] = useState<LocalPortInfo[]>([]);
     const [discovering, setDiscovering] = useState(false);
     const [rawUrl, setRawUrl] = useState("http://localhost:3000");
@@ -158,7 +226,9 @@ export const LocalBrowserPane = forwardRef<LocalBrowserPaneHandle, LocalBrowserP
 
     const [consoleEntries, setConsoleEntries] = useState<BrowserConsoleEntry[]>([]);
     const [reviewing, setReviewing] = useState(false);
-    const [agentCommandCount, setAgentCommandCount] = useState(0);
+    const [activeAgentStatuses, setActiveAgentStatuses] = useState<
+      Array<{ id: string; label: string }>
+    >([]);
 
     const iframeRef = useRef<HTMLIFrameElement | null>(null);
     const commentInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -180,7 +250,8 @@ export const LocalBrowserPane = forwardRef<LocalBrowserPaneHandle, LocalBrowserP
 
     useEffect(() => {
       activeUrlRef.current = activeUrl;
-    }, [activeUrl]);
+      onActiveUrlChange?.(activeUrl);
+    }, [activeUrl, onActiveUrlChange]);
 
     useEffect(() => {
       rawUrlRef.current = rawUrl;
@@ -522,7 +593,9 @@ export const LocalBrowserPane = forwardRef<LocalBrowserPaneHandle, LocalBrowserP
       ref,
       () => ({
         async executeCommand(cmd: BrowserCommandEvent): Promise<unknown> {
-          setAgentCommandCount((n) => n + 1);
+          const statusId = createRunId();
+          const statusLabel = formatAgentCommandStatus(cmd);
+          setActiveAgentStatuses((prev) => [...prev, { id: statusId, label: statusLabel }]);
           try {
             switch (cmd.action) {
               case "navigate": {
@@ -621,11 +694,35 @@ export const LocalBrowserPane = forwardRef<LocalBrowserPaneHandle, LocalBrowserP
                 }
                 return { viewport: nextViewport };
               }
+              case "reload": {
+                const currentUrl = activeUrlRef.current;
+                if (!currentUrl) {
+                  throw new Error("No preview URL is currently loaded. Call navigate first.");
+                }
+                const loadDone = new Promise<void>((resolve) => {
+                  let settled = false;
+                  const finish = () => {
+                    if (settled) return;
+                    settled = true;
+                    window.clearTimeout(timer);
+                    resolve();
+                  };
+                  const timer = window.setTimeout(finish, 800);
+                  loadWaitersRef.current.push(finish);
+                });
+                consoleEntriesRef.current = [];
+                setConsoleEntries([]);
+                setReloadNonce((n) => n + 1);
+                await loadDone;
+                await new Promise((r) => window.setTimeout(r, 80));
+                const snapshot = await requestInspect(3000);
+                return { url: currentUrl, reloaded: true, snapshot };
+              }
               default:
                 throw new Error(`Unsupported browser command: ${String(cmd.action)}`);
             }
           } finally {
-            setAgentCommandCount((n) => Math.max(0, n - 1));
+            setActiveAgentStatuses((prev) => prev.filter((item) => item.id !== statusId));
           }
         },
       }),
@@ -740,10 +837,10 @@ export const LocalBrowserPane = forwardRef<LocalBrowserPaneHandle, LocalBrowserP
           <div className="panel-title-row">
             <Globe size={15} aria-hidden="true" />
             <h2 className="panel-title">Localhost Preview</h2>
-            {agentCommandCount > 0 && (
+            {activeAgentStatuses.length > 0 && (
               <span className="preview-agent-pill" role="status" aria-live="polite">
                 <span className="preview-agent-dot" aria-hidden="true" />
-                <span>Agent checking preview…</span>
+                <span>{activeAgentStatuses[activeAgentStatuses.length - 1].label}</span>
               </span>
             )}
           </div>

@@ -24,6 +24,7 @@ import { CreatePrDialog, NewWorktreeDialog, SettingsDialog } from "./components/
 import { PrWorkspace } from "./components/PrWorkspace";
 import type {
   AppConfig,
+  BrowserCheckMode,
   EnvironmentStatus,
   ExternalPromptRequest,
   PrDetail,
@@ -50,6 +51,7 @@ const DEFAULT_CONFIG: AppConfig = {
   effort: "medium",
   recentRepos: [],
   prPollSeconds: 0,
+  browserCheckMode: "auto",
 };
 
 function shortenPath(fullPath: string): string {
@@ -78,6 +80,7 @@ export function App() {
   const [showChat, setShowChat] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
   const [previewMounted, setPreviewMounted] = useState(false);
+  const [activePreviewUrl, setActivePreviewUrl] = useState<string | null>(null);
 
   const browserPaneRef = useRef<LocalBrowserPaneHandle | null>(null);
 
@@ -264,6 +267,19 @@ export function App() {
       const saved = await updateConfig(next);
       setConfig(saved);
     } catch (err) {
+      notify(formatError(err), "error");
+    }
+  };
+
+  const handleBrowserCheckModeChange = async (browserCheckMode: BrowserCheckMode) => {
+    const previous = config;
+    const next = { ...config, browserCheckMode };
+    setConfig(next);
+    try {
+      const saved = await updateConfig(next);
+      setConfig(saved);
+    } catch (err) {
+      setConfig(previous);
       notify(formatError(err), "error");
     }
   };
@@ -646,9 +662,11 @@ export function App() {
                 repoPath={activeWorktreePath || repo.path}
                 config={config}
                 models={models}
+                activePreviewUrl={activePreviewUrl}
                 externalPrompt={externalPrompt}
                 onConsumeExternalPrompt={() => setExternalPrompt(null)}
                 onModelChange={(model) => void handleModelChange(model)}
+                onBrowserCheckModeChange={(nextMode) => void handleBrowserCheckModeChange(nextMode)}
                 onNotify={notify}
               />
             )}
@@ -656,6 +674,7 @@ export function App() {
               <LocalBrowserPane
                 ref={browserPaneRef}
                 onSendToAgent={handleSendToAgent}
+                onActiveUrlChange={setActivePreviewUrl}
                 hidden={!showPreview}
               />
             )}

@@ -1,4 +1,5 @@
 export type AgentBackend = "claude_cli" | "direct_proxy";
+export type BrowserCheckMode = "auto" | "manual" | "off";
 
 export interface GhStatus {
   installed: boolean;
@@ -23,6 +24,7 @@ export interface AppConfig {
   effort: string;
   recentRepos: string[];
   prPollSeconds: number;
+  browserCheckMode?: BrowserCheckMode;
 }
 
 export interface RepoInfo {
@@ -223,7 +225,7 @@ export interface BrowserPageSnapshot {
 }
 
 export type BrowserCommandAction =
-  "navigate" | "snapshot" | "click" | "fill" | "inspect_element" | "set_viewport";
+  "navigate" | "snapshot" | "click" | "fill" | "inspect_element" | "set_viewport" | "reload";
 
 export interface BrowserCommandEvent {
   requestId: string;

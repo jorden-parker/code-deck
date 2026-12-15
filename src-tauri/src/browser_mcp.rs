@@ -8,8 +8,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, Mutex};
 
-use crate::config::validate_localhost_preview_url;
+use crate::config::{validate_localhost_preview_url, BrowserCheckMode};
 use crate::error::AppResult;
+use crate::ports::LocalPortInfo;
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
@@ -22,7 +23,61 @@ pub const BROWSER_MCP_ALLOWED_TOOLS: &[&str] = &[
     "mcp__codedeck_browser__browser_fill",
     "mcp__codedeck_browser__browser_inspect_element",
     "mcp__codedeck_browser__browser_set_viewport",
+    "mcp__codedeck_browser__browser_list_ports",
+    "mcp__codedeck_browser__browser_reload",
 ];
+
+/// Builds an optional system prompt extension instructing Claude how to use `codedeck_browser`
+/// and injecting live localhost preview URL / listening dev server port context.
+pub fn build_browser_system_prompt(
+    mode: BrowserCheckMode,
+    active_preview_url: Option<&str>,
+    ports: &[LocalPortInfo],
+) -> Option<String> {
+    if mode == BrowserCheckMode::Off {
+        return None;
+    }
+
+    let valid_preview_url = active_preview_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|u| validate_localhost_preview_url(u).ok());
+
+    let ports_summary = if ports.is_empty() {
+        "none detected (call browser_list_ports if you start one)".to_string()
+    } else {
+        ports
+            .iter()
+            .take(8)
+            .map(|p| format!(":{} ({})", p.port, p.process))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    let mut context_parts = Vec::new();
+    if let Some(url) = valid_preview_url {
+        context_parts.push(format!("Active preview URL: {url}"));
+    }
+    context_parts.push(format!("Listening local ports: {ports_summary}"));
+    let live_context = format!("Live preview context: {}", context_parts.join(" | "));
+
+    let instructions = match mode {
+        BrowserCheckMode::Auto => {
+            "Code Deck Browser Verification (Auto):\n\
+            - After finishing UI/frontend edits (HTML, CSS, components, routes, client state) once build/typecheck passes — or when debugging a visual/runtime bug or addressing pinned element comments — verify the live app using `codedeck_browser` (`browser_navigate` -> `browser_snapshot` -> check `consoleErrors`, `brokenImages`, `hasHorizontalOverflow` -> test the changed interaction via `browser_click`/`browser_fill` -> check `browser_set_viewport(\"mobile\")` for overflow -> restore `\"full\"` if changed).\n\
+            - If verification finds console errors, overflow, broken images, or broken interactions, fix them and re-verify with `browser_snapshot` before finishing.\n\
+            - Skip browser checks for pure backend, Rust, config, docs, Git, or unit-test-only tasks, while builds are failing, or when no dev server is running (do not start background servers unless asked).\n\
+            - End UI verification with a brief 1-line summary (URL checked, viewports tested, console errors, overflow)."
+        }
+        BrowserCheckMode::Manual => {
+            "Code Deck Browser Tools (Manual):\n\
+            - Use `codedeck_browser` tools ONLY when the user explicitly asks to inspect, preview, or verify in the browser, or sends pinned element comments."
+        }
+        BrowserCheckMode::Off => return None,
+    };
+
+    Some(format!("{instructions}\n{live_context}"))
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -320,6 +375,16 @@ async fn handle_tool_call(
         .cloned()
         .unwrap_or_default();
 
+    if tool_name == "browser_list_ports" {
+        return match crate::ports::discover_local_ports().await {
+            Ok(ports) => match serde_json::to_value(&ports) {
+                Ok(val) => mcp_tool_success(&val),
+                Err(err) => mcp_tool_error(format!("Failed to serialize local ports: {err}")),
+            },
+            Err(err) => mcp_tool_error(format!("Failed to discover local ports: {err}")),
+        };
+    }
+
     let (action, payload) = match tool_name {
         "browser_navigate" => {
             let Some(raw_url) = args
@@ -401,6 +466,7 @@ async fn handle_tool_call(
             };
             ("set_viewport", json!({ "viewport": viewport }))
         }
+        "browser_reload" => ("reload", json!({})),
         unknown => {
             return mcp_tool_error(format!("Unknown browser MCP tool: {unknown}"));
         }
@@ -580,6 +646,24 @@ fn mcp_tool_schemas() -> Vec<Value> {
                     }
                 },
                 "required": ["viewport"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "browser_list_ports",
+            "description": "Discover currently listening localhost development server ports (port, process, pid, url) directly without a frontend preview round-trip.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "browser_reload",
+            "description": "Reload the currently loaded Localhost Preview iframe and return a fresh page snapshot.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
                 "additionalProperties": false
             }
         }),
@@ -818,7 +902,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tools_list_returns_all_six_browser_tools() {
+    async fn tools_list_returns_all_eight_browser_tools() {
         let state = BrowserBridgeState::new();
         let req = json!({
             "jsonrpc": "2.0",
@@ -829,7 +913,7 @@ mod tests {
         let tools = resp["result"]["tools"]
             .as_array()
             .expect("tools should be an array");
-        assert_eq!(tools.len(), 6);
+        assert_eq!(tools.len(), 8);
 
         let names: Vec<&str> = tools
             .iter()
@@ -844,8 +928,98 @@ mod tests {
                 "browser_fill",
                 "browser_inspect_element",
                 "browser_set_viewport",
+                "browser_list_ports",
+                "browser_reload",
             ]
         );
+        assert_eq!(BROWSER_MCP_ALLOWED_TOOLS.len(), 8);
+    }
+
+    #[tokio::test]
+    async fn browser_list_ports_returns_json_array_without_app_handle() {
+        let state = BrowserBridgeState::new();
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": {
+                "name": "browser_list_ports",
+                "arguments": {}
+            }
+        });
+        let resp = handle_mcp_jsonrpc(&state, None, req).await.unwrap();
+        assert_eq!(resp["id"], 99);
+        assert_eq!(resp["result"]["isError"], false);
+        let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+        let parsed: Value = serde_json::from_str(text).expect("must be valid JSON array");
+        assert!(parsed.is_array());
+    }
+
+    #[test]
+    fn builds_browser_system_prompt_for_all_modes() {
+        let sample_ports: Vec<LocalPortInfo> = (0..10)
+            .map(|i| LocalPortInfo {
+                port: 3000 + i,
+                process: if i == 0 {
+                    "node".to_string()
+                } else {
+                    format!("svc{i}")
+                },
+                pid: format!("{}", 1000 + i),
+                url: format!("http://localhost:{}", 3000 + i),
+            })
+            .collect();
+
+        // Off mode always returns None
+        assert!(build_browser_system_prompt(
+            BrowserCheckMode::Off,
+            Some("http://localhost:5173/"),
+            &sample_ports
+        )
+        .is_none());
+
+        // Auto mode injects validated preview URL, up to 8 ports, and auto verification guidance
+        let auto_prompt = build_browser_system_prompt(
+            BrowserCheckMode::Auto,
+            Some("http://localhost:5173/dashboard"),
+            &sample_ports,
+        )
+        .expect("Auto mode should return prompt");
+        assert!(auto_prompt.contains("http://localhost:5173/dashboard"));
+        assert!(auto_prompt.contains(":3000 (node)"));
+        assert!(auto_prompt.contains(":3007 (svc7)"));
+        assert!(!auto_prompt.contains(":3008 (svc8)"));
+        assert!(auto_prompt.contains("browser_navigate"));
+        assert!(auto_prompt.contains("browser_snapshot"));
+        assert!(auto_prompt.contains("browser_set_viewport(\"mobile\")"));
+        assert!(auto_prompt.contains("consoleErrors"));
+
+        // Auto mode with invalid non-localhost URL and empty ports
+        let empty_auto = build_browser_system_prompt(
+            BrowserCheckMode::Auto,
+            Some("https://evil.example.com"),
+            &[],
+        )
+        .expect("Auto mode with empty ports should still return prompt");
+        assert!(!empty_auto.contains("evil.example.com"));
+        assert!(empty_auto.contains("none detected (call browser_list_ports if you start one)"));
+
+        // Manual mode injects live context and restricts browser tools to explicit user request
+        let manual_ports = vec![LocalPortInfo {
+            port: 3456,
+            process: "python3".to_string(),
+            pid: "42".to_string(),
+            url: "http://localhost:3456".to_string(),
+        }];
+        let manual_prompt = build_browser_system_prompt(
+            BrowserCheckMode::Manual,
+            Some("localhost:3456"),
+            &manual_ports,
+        )
+        .expect("Manual mode should return prompt");
+        assert!(manual_prompt.contains("http://localhost:3456/"));
+        assert!(manual_prompt.contains(":3456 (python3)"));
+        assert!(manual_prompt.contains("ONLY when the user explicitly asks"));
     }
 
     #[tokio::test]

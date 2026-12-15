@@ -3,11 +3,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, State};
 
-use crate::browser_mcp::{BrowserBridgeState, BROWSER_MCP_ALLOWED_TOOLS};
+use crate::browser_mcp::{
+    build_browser_system_prompt, BrowserBridgeState, BROWSER_MCP_ALLOWED_TOOLS,
+};
 use crate::cmd::command_exists;
 use crate::config::{
     add_recent_repo, load_config, save_config, threads_dir, validate_localhost_preview_url,
-    validate_proxy_url, AgentBackend, AppConfig,
+    validate_proxy_url, AgentBackend, AppConfig, BrowserCheckMode,
 };
 use crate::error::{AppError, AppResult};
 use crate::github::{GhStatus, PrDetail, PrSummary};
@@ -382,6 +384,8 @@ async fn run_agent_turn(
     history: Vec<ChatMessagePayload>,
     resume_session_id: Option<String>,
     enable_browser_tools: Option<bool>,
+    browser_check_mode: Option<BrowserCheckMode>,
+    active_preview_url: Option<String>,
 ) -> AppResult<AgentRunResult> {
     let cfg = load_config()?;
     match cfg.backend {
@@ -396,17 +400,34 @@ async fn run_agent_turn(
             run_direct_proxy_stream(&app, &cfg, &state.cancels, &run_id, messages, None).await
         }
         AgentBackend::ClaudeCli => {
-            let use_browser_tools = enable_browser_tools.unwrap_or(true);
-            let mcp_config_json = if use_browser_tools {
-                Some(browser_bridge.ensure_started(app.clone()).await?)
-            } else {
-                None
+            let effective_mode = match browser_check_mode {
+                Some(mode) => mode,
+                None if enable_browser_tools == Some(false) => BrowserCheckMode::Off,
+                None => cfg.browser_check_mode,
             };
-            let allowed_tools: &[&str] = if mcp_config_json.is_some() {
-                BROWSER_MCP_ALLOWED_TOOLS
+
+            let (mcp_config_json, allowed_tools, append_system_prompt): (
+                Option<String>,
+                &[&str],
+                Option<String>,
+            ) = if effective_mode != BrowserCheckMode::Off {
+                let discovered_ports = ports::discover_local_ports().await.unwrap_or_default();
+                let valid_preview_url = active_preview_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .and_then(|u| validate_localhost_preview_url(u).ok());
+                let sys_prompt = build_browser_system_prompt(
+                    effective_mode,
+                    valid_preview_url.as_deref(),
+                    &discovered_ports,
+                );
+                let mcp_cfg = browser_bridge.ensure_started(app.clone()).await?;
+                (Some(mcp_cfg), BROWSER_MCP_ALLOWED_TOOLS, sys_prompt)
             } else {
-                &[]
+                (None, &[], None)
             };
+
             run_claude_cli_stream(
                 &app,
                 &cfg,
@@ -417,6 +438,7 @@ async fn run_agent_turn(
                 resume_session_id.as_deref(),
                 mcp_config_json.as_deref(),
                 allowed_tools,
+                append_system_prompt.as_deref(),
             )
             .await
         }

@@ -8,7 +8,13 @@ import {
   formatError,
   listModels,
 } from "../api";
-import type { AgentBackend, AppConfig, EnvironmentStatus, WorktreeInfo } from "../types";
+import type {
+  AgentBackend,
+  AppConfig,
+  BrowserCheckMode,
+  EnvironmentStatus,
+  WorktreeInfo,
+} from "../types";
 
 interface ModalShellProps {
   open: boolean;
@@ -80,6 +86,9 @@ export function SettingsDialog({ open, config, envStatus, onSave, onClose }: Set
   const [model, setModel] = useState(config.model);
   const [effort, setEffort] = useState(config.effort);
   const [prPollSeconds, setPrPollSeconds] = useState(config.prPollSeconds);
+  const [browserCheckMode, setBrowserCheckMode] = useState<BrowserCheckMode>(
+    config.browserCheckMode ?? "auto",
+  );
   const [proxyModels, setProxyModels] = useState<string[]>([]);
   const [fetchingModels, setFetchingModels] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -94,6 +103,7 @@ export function SettingsDialog({ open, config, envStatus, onSave, onClose }: Set
       setModel(config.model);
       setEffort(config.effort);
       setPrPollSeconds(config.prPollSeconds);
+      setBrowserCheckMode(config.browserCheckMode ?? "auto");
       setError(null);
     }
   }, [open, config]);
@@ -128,6 +138,7 @@ export function SettingsDialog({ open, config, envStatus, onSave, onClose }: Set
         model: model.trim() || "sonnet",
         effort,
         prPollSeconds,
+        browserCheckMode,
       });
       onClose();
     } catch (err) {
@@ -237,6 +248,19 @@ export function SettingsDialog({ open, config, envStatus, onSave, onClose }: Set
               <option value={300}>Every 5 minutes</option>
             </select>
           </div>
+        </div>
+
+        <div className="field-group">
+          <label htmlFor="settings-browser-check">Browser Self-Check Mode</label>
+          <select
+            id="settings-browser-check"
+            value={browserCheckMode}
+            onChange={(e) => setBrowserCheckMode(e.target.value as BrowserCheckMode)}
+          >
+            <option value="auto">Auto after UI edits</option>
+            <option value="manual">Manual only</option>
+            <option value="off">Off</option>
+          </select>
         </div>
 
         {envStatus && (

@@ -13,6 +13,15 @@ pub enum AgentBackend {
     DirectProxy,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserCheckMode {
+    #[default]
+    Auto,
+    Manual,
+    Off,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -32,6 +41,8 @@ pub struct AppConfig {
     pub recent_repos: Vec<String>,
     #[serde(default = "default_poll_seconds")]
     pub pr_poll_seconds: u64,
+    #[serde(default)]
+    pub browser_check_mode: BrowserCheckMode,
 }
 
 fn default_model() -> String {
@@ -57,6 +68,7 @@ impl Default for AppConfig {
             effort: default_effort(),
             recent_repos: Vec::new(),
             pr_poll_seconds: default_poll_seconds(),
+            browser_check_mode: BrowserCheckMode::default(),
         }
     }
 }
@@ -119,6 +131,7 @@ pub fn load_config() -> AppResult<AppConfig> {
             effort: saved.effort,
             recent_repos: saved.recent_repos,
             pr_poll_seconds: saved.pr_poll_seconds,
+            browser_check_mode: saved.browser_check_mode,
         };
     }
 
@@ -244,5 +257,20 @@ mod tests {
         assert!(validate_localhost_preview_url("http://127.0.0.1:3000/app").is_ok());
         assert!(validate_localhost_preview_url("https://github.com").is_err());
         assert!(validate_localhost_preview_url("http://192.168.1.5:3000").is_err());
+    }
+
+    #[test]
+    fn browser_check_mode_defaults_to_auto_for_legacy_configs() {
+        let legacy_json = r#"{"backend":"claude_cli","model":"sonnet","effort":"medium"}"#;
+        let parsed: AppConfig = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.browser_check_mode, BrowserCheckMode::Auto);
+
+        let manual_json = r#"{"browserCheckMode":"manual"}"#;
+        let manual_cfg: AppConfig = serde_json::from_str(manual_json).unwrap();
+        assert_eq!(manual_cfg.browser_check_mode, BrowserCheckMode::Manual);
+
+        let off_json = r#"{"browserCheckMode":"off"}"#;
+        let off_cfg: AppConfig = serde_json::from_str(off_json).unwrap();
+        assert_eq!(off_cfg.browser_check_mode, BrowserCheckMode::Off);
     }
 }

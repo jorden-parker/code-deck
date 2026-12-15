@@ -2,6 +2,7 @@ import type {
   AgentRunResult,
   AgentStreamEvent,
   AppConfig,
+  BrowserCheckMode,
   BrowserCommandEvent,
   ChatMessage,
   DraftPrContent,
@@ -460,6 +461,7 @@ function createInitialState(): DemoState {
       effort: "medium",
       recentRepos: [DEMO_REPO_PATH],
       prPollSeconds: 0,
+      browserCheckMode: "auto",
     },
     repo: {
       path: DEMO_REPO_PATH,
@@ -1040,6 +1042,8 @@ export const demoApi = {
     history: ChatMessage[];
     resumeSessionId: string | null;
     enableBrowserTools?: boolean;
+    browserCheckMode?: BrowserCheckMode;
+    activePreviewUrl?: string | null;
   }): Promise<AgentRunResult> {
     const { tools, chunks } = buildAgentReply(params.prompt);
     for (const toolLabel of tools) {

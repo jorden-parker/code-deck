@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createRef } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { LocalBrowserPane } from "./LocalBrowserPane";
+import { LocalBrowserPane, type LocalBrowserPaneHandle } from "./LocalBrowserPane";
 import * as api from "../api";
 import type { BrowserPageSnapshot, PickedElement } from "../types";
 
@@ -301,5 +302,103 @@ describe("LocalBrowserPane", () => {
     const [prompt, autoSend] = onSendToAgent.mock.calls[0];
     expect(autoSend).toBe(true);
     expect(prompt).toContain("ReferenceError: checkoutTotal is not defined");
+  });
+
+  it("handles reload via executeCommand and reports active URL changes via onActiveUrlChange", async () => {
+    const paneRef = createRef<LocalBrowserPaneHandle>();
+    const onActiveUrlChange = vi.fn();
+
+    render(<LocalBrowserPane ref={paneRef} onActiveUrlChange={onActiveUrlChange} />);
+    expect(onActiveUrlChange).toHaveBeenCalledWith(null);
+
+    fireEvent.click(await screen.findByRole("button", { name: ":5173 (vite)" }));
+    const initialIframe = (await screen.findByTitle(
+      "Localhost application preview",
+    )) as HTMLIFrameElement;
+
+    await waitFor(() => {
+      expect(onActiveUrlChange).toHaveBeenLastCalledWith("http://localhost:5173");
+    });
+
+    let reloadPromise!: Promise<unknown>;
+    act(() => {
+      reloadPromise = paneRef.current!.executeCommand({
+        requestId: "req-reload-1",
+        action: "reload",
+        payload: {},
+      });
+    });
+
+    expect(await screen.findByText("Agent · reloading preview…")).toBeInTheDocument();
+
+    const reloadedIframe = await waitFor(() => {
+      const candidate = screen.getByTitle("Localhost application preview") as HTMLIFrameElement;
+      expect(candidate).not.toBe(initialIframe);
+      return candidate;
+    });
+
+    const postMessageSpy = vi.spyOn(reloadedIframe.contentWindow!, "postMessage");
+    fireEvent.load(reloadedIframe);
+
+    let inspectRequestId = "";
+    await waitFor(() => {
+      const call = postMessageSpy.mock.calls.find(
+        ([payload]) =>
+          payload &&
+          typeof payload === "object" &&
+          (payload as { type?: string }).type === "codedeck:inspect",
+      );
+      expect(call).toBeDefined();
+      inspectRequestId = (call![0] as { requestId: string }).requestId;
+    });
+
+    const freshSnapshot: BrowserPageSnapshot = {
+      url: "http://localhost:5173/",
+      pathname: "/",
+      title: "App Preview",
+      viewport: { width: 1280, height: 800 },
+      scrollWidth: 1280,
+      clientWidth: 1280,
+      hasHorizontalOverflow: false,
+      brokenImages: [],
+      consoleErrors: [],
+      consoleWarnings: [],
+      headings: ["h1: Home"],
+      interactiveElements: [],
+      textPreview: "Home",
+    };
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: {
+            type: "codedeck:inspect-result",
+            nonce: "test-nonce-123",
+            requestId: inspectRequestId,
+            snapshot: freshSnapshot,
+          },
+        }),
+      );
+    });
+
+    let result!: {
+      url: string;
+      reloaded: boolean;
+      snapshot: BrowserPageSnapshot;
+    };
+    await act(async () => {
+      result = (await reloadPromise) as {
+        url: string;
+        reloaded: boolean;
+        snapshot: BrowserPageSnapshot;
+      };
+    });
+
+    expect(result.url).toBe("http://localhost:5173");
+    expect(result.reloaded).toBe(true);
+    expect(result.snapshot).toEqual(freshSnapshot);
+    await waitFor(() => {
+      expect(screen.queryByText("Agent · reloading preview…")).not.toBeInTheDocument();
+    });
   });
 });
