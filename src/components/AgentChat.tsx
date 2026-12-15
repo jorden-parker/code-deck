@@ -53,6 +53,7 @@ export function AgentChat({
   onNotify,
 }: AgentChatProps) {
   const [threads, setThreads] = useState<SavedThread[]>([]);
+  const [threadsLoaded, setThreadsLoaded] = useState(false);
   const [activeThreadId, setActiveThreadId] = useState<string>("");
   const [promptInput, setPromptInput] = useState("");
   const [running, setRunning] = useState(false);
@@ -88,6 +89,7 @@ export function AgentChat({
   const effectiveBrowserTools = config.backend === "claude_cli" && enableBrowserTools;
 
   const loadRepoThreads = useCallback(async () => {
+    setThreadsLoaded(false);
     try {
       const loaded = await listThreads(repoPath);
       if (loaded.length > 0) {
@@ -102,6 +104,8 @@ export function AgentChat({
       const fresh = createEmptyThread(repoPath);
       setThreads([fresh]);
       setActiveThreadId(fresh.id);
+    } finally {
+      setThreadsLoaded(true);
     }
   }, [repoPath]);
 
@@ -234,7 +238,7 @@ export function AgentChat({
   );
 
   useEffect(() => {
-    if (!externalPrompt) return;
+    if (!externalPrompt || !threadsLoaded) return;
     if (lastConsumedPromptIdRef.current === externalPrompt.id) return;
     lastConsumedPromptIdRef.current = externalPrompt.id;
 
@@ -245,7 +249,7 @@ export function AgentChat({
       composerRef.current?.focus();
     }
     onConsumeExternalPrompt();
-  }, [externalPrompt, onConsumeExternalPrompt, running, sendPrompt]);
+  }, [externalPrompt, onConsumeExternalPrompt, running, sendPrompt, threadsLoaded]);
 
   const handleNewThread = () => {
     if (running) return;
