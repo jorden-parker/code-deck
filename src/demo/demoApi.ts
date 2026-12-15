@@ -2,6 +2,7 @@ import type {
   AgentRunResult,
   AgentStreamEvent,
   AppConfig,
+  BrowserCommandEvent,
   ChatMessage,
   DraftPrContent,
   EnvironmentStatus,
@@ -1038,6 +1039,7 @@ export const demoApi = {
     prompt: string;
     history: ChatMessage[];
     resumeSessionId: string | null;
+    enableBrowserTools?: boolean;
   }): Promise<AgentRunResult> {
     const { tools, chunks } = buildAgentReply(params.prompt);
     for (const toolLabel of tools) {
@@ -1093,6 +1095,16 @@ export const demoApi = {
       state.streamSubscribers.delete(handler);
     };
   },
+
+  async listenBrowserCommand(_handler: (event: BrowserCommandEvent) => void): Promise<() => void> {
+    return () => {};
+  },
+
+  async submitBrowserBridgeResult(
+    _requestId: string,
+    _result: unknown = null,
+    _error: string | null = null,
+  ): Promise<void> {},
 
   async pickRepoDirectory(): Promise<string | null> {
     if (typeof window !== "undefined" && typeof window.prompt === "function") {

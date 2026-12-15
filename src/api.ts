@@ -7,6 +7,7 @@ import type {
   AgentRunResult,
   AgentStreamEvent,
   AppConfig,
+  BrowserCommandEvent,
   ChatMessage,
   DraftPrContent,
   EnvironmentStatus,
@@ -241,9 +242,13 @@ export async function runAgentTurn(params: {
   prompt: string;
   history: ChatMessage[];
   resumeSessionId: string | null;
+  enableBrowserTools?: boolean;
 }): Promise<AgentRunResult> {
   if (isDemoMode()) return demoApi.runAgentTurn(params);
-  return invoke<AgentRunResult>("run_agent_turn", params);
+  return invoke<AgentRunResult>("run_agent_turn", {
+    ...params,
+    enableBrowserTools: params.enableBrowserTools ?? true,
+  });
 }
 
 export async function cancelAgentRun(runId: string): Promise<boolean> {
@@ -277,6 +282,34 @@ export async function listenAgentStream(
   } catch {
     return () => {};
   }
+}
+
+export async function listenBrowserCommand(
+  handler: (event: BrowserCommandEvent) => void,
+): Promise<UnlistenFn> {
+  if (isDemoMode()) return demoApi.listenBrowserCommand(handler);
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  try {
+    return await listen<BrowserCommandEvent>("browser-command", (event) => {
+      handler(event.payload);
+    });
+  } catch {
+    return () => {};
+  }
+}
+
+export async function submitBrowserBridgeResult(
+  requestId: string,
+  result: unknown = null,
+  error: string | null = null,
+): Promise<void> {
+  if (isDemoMode()) return demoApi.submitBrowserBridgeResult(requestId, result, error);
+  if (!isTauriRuntime()) {
+    return;
+  }
+  return invoke<void>("submit_browser_bridge_result", { requestId, result, error });
 }
 
 export async function pickRepoDirectory(): Promise<string | null> {

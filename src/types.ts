@@ -184,6 +184,53 @@ export interface ExternalPromptRequest {
   autoSend?: boolean;
 }
 
+export interface BrowserConsoleEntry {
+  level: "error" | "warn";
+  message: string;
+  timestamp: string;
+}
+
+export interface BrowserInteractiveElement {
+  tagName: string;
+  role: string;
+  text: string;
+  selector: string;
+  type?: string;
+  href?: string;
+  placeholder?: string;
+  value?: string;
+  disabled?: boolean;
+  rect: PickedElementRect;
+}
+
+export interface BrowserPageSnapshot {
+  url: string;
+  pathname: string;
+  title: string;
+  viewport: {
+    width: number;
+    height: number;
+  };
+  scrollWidth: number;
+  clientWidth: number;
+  hasHorizontalOverflow: boolean;
+  brokenImages: string[];
+  consoleErrors: string[];
+  consoleWarnings: string[];
+  headings: string[];
+  interactiveElements: BrowserInteractiveElement[];
+  textPreview: string;
+}
+
+export type BrowserCommandAction =
+  "navigate" | "snapshot" | "click" | "fill" | "inspect_element" | "set_viewport";
+
+export interface BrowserCommandEvent {
+  requestId: string;
+  action: BrowserCommandAction;
+  payload: Record<string, unknown>;
+}
+
 export interface PickedElementRect {
   x: number;
   y: number;

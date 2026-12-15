@@ -592,15 +592,13 @@ pub async fn run_direct_proxy_stream(
     })
 }
 
-pub async fn run_claude_cli_stream(
-    app: &AppHandle,
+pub fn build_claude_cli_args(
     cfg: &AppConfig,
-    cancel_reg: &CancelRegistry,
-    run_id: &str,
-    cwd: &Path,
     prompt: &str,
     resume_session_id: Option<&str>,
-) -> AppResult<AgentRunResult> {
+    mcp_config_json: Option<&str>,
+    allowed_tools: &[&str],
+) -> Vec<String> {
     let mut args: Vec<String> = vec![
         "-p".to_string(),
         prompt.to_string(),
@@ -617,6 +615,38 @@ pub async fn run_claude_cli_stream(
         args.push("--resume".to_string());
         args.push(sid.to_string());
     }
+    if let Some(mcp_json) = mcp_config_json.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--mcp-config".to_string());
+        args.push(mcp_json.to_string());
+        if !allowed_tools.is_empty() {
+            args.push("--allowedTools".to_string());
+            for tool in allowed_tools {
+                args.push((*tool).to_string());
+            }
+        }
+    }
+    args
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_claude_cli_stream(
+    app: &AppHandle,
+    cfg: &AppConfig,
+    cancel_reg: &CancelRegistry,
+    run_id: &str,
+    cwd: &Path,
+    prompt: &str,
+    resume_session_id: Option<&str>,
+    mcp_config_json: Option<&str>,
+    allowed_tools: &[&str],
+) -> AppResult<AgentRunResult> {
+    let args = build_claude_cli_args(
+        cfg,
+        prompt,
+        resume_session_id,
+        mcp_config_json,
+        allowed_tools,
+    );
 
     let mut cmd = Command::new("claude");
     cmd.args(&args)
@@ -855,7 +885,7 @@ pub async fn run_oneshot_prompt(
             run_direct_proxy_stream(app, cfg, cancel_reg, run_id, messages, None).await
         }
         AgentBackend::ClaudeCli => {
-            run_claude_cli_stream(app, cfg, cancel_reg, run_id, cwd, prompt, None).await
+            run_claude_cli_stream(app, cfg, cancel_reg, run_id, cwd, prompt, None, None, &[]).await
         }
     }
 }
@@ -931,5 +961,28 @@ mod tests {
             parsed_assistant.assistant_text.as_deref(),
             Some("Final reply")
         );
+    }
+
+    #[test]
+    fn builds_claude_cli_args_with_optional_mcp_config() {
+        let cfg = AppConfig::default();
+        let without_mcp = build_claude_cli_args(&cfg, "hello", None, None, &[]);
+        assert!(!without_mcp.contains(&"--mcp-config".to_string()));
+        assert!(!without_mcp.contains(&"--allowedTools".to_string()));
+
+        let with_mcp = build_claude_cli_args(
+            &cfg,
+            "verify page",
+            Some("sess-1"),
+            Some("{\"mcpServers\":{}}"),
+            &["mcp__codedeck_browser__browser_snapshot"],
+        );
+        assert!(with_mcp.windows(2).any(|w| w == ["--resume", "sess-1"]));
+        assert!(with_mcp
+            .windows(2)
+            .any(|w| w == ["--mcp-config", "{\"mcpServers\":{}}"]));
+        assert!(with_mcp
+            .windows(2)
+            .any(|w| w == ["--allowedTools", "mcp__codedeck_browser__browser_snapshot"]));
     }
 }

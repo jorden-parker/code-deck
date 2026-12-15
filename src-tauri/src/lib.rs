@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, State};
 
+use crate::browser_mcp::{BrowserBridgeState, BROWSER_MCP_ALLOWED_TOOLS};
 use crate::cmd::command_exists;
 use crate::config::{
     add_recent_repo, load_config, save_config, threads_dir, validate_localhost_preview_url,
@@ -21,6 +22,7 @@ use crate::proxy::{
     run_oneshot_prompt, AgentRunResult, CancelRegistry, ChatMessagePayload,
 };
 
+mod browser_mcp;
 mod cmd;
 mod config;
 mod error;
@@ -274,6 +276,19 @@ async fn get_preview_proxy_url(
 }
 
 #[tauri::command]
+async fn submit_browser_bridge_result(
+    browser_bridge: State<'_, BrowserBridgeState>,
+    request_id: String,
+    result: Option<serde_json::Value>,
+    error: Option<String>,
+) -> AppResult<()> {
+    browser_bridge
+        .resolve_request(&request_id, result, error)
+        .await;
+    Ok(())
+}
+
+#[tauri::command]
 async fn explain_pr(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -356,14 +371,17 @@ async fn build_fix_pr_ci_prompt(repo_path: String, number: u64) -> AppResult<Str
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn run_agent_turn(
     app: AppHandle,
     state: State<'_, AppState>,
+    browser_bridge: State<'_, BrowserBridgeState>,
     run_id: String,
     repo_path: String,
     prompt: String,
     history: Vec<ChatMessagePayload>,
     resume_session_id: Option<String>,
+    enable_browser_tools: Option<bool>,
 ) -> AppResult<AgentRunResult> {
     let cfg = load_config()?;
     match cfg.backend {
@@ -378,6 +396,17 @@ async fn run_agent_turn(
             run_direct_proxy_stream(&app, &cfg, &state.cancels, &run_id, messages, None).await
         }
         AgentBackend::ClaudeCli => {
+            let use_browser_tools = enable_browser_tools.unwrap_or(true);
+            let mcp_config_json = if use_browser_tools {
+                Some(browser_bridge.ensure_started(app.clone()).await?)
+            } else {
+                None
+            };
+            let allowed_tools: &[&str] = if mcp_config_json.is_some() {
+                BROWSER_MCP_ALLOWED_TOOLS
+            } else {
+                &[]
+            };
             run_claude_cli_stream(
                 &app,
                 &cfg,
@@ -386,6 +415,8 @@ async fn run_agent_turn(
                 Path::new(&repo_path),
                 &prompt,
                 resume_session_id.as_deref(),
+                mcp_config_json.as_deref(),
+                allowed_tools,
             )
             .await
         }
@@ -451,6 +482,7 @@ pub fn run() {
             cancels: CancelRegistry::new(),
         })
         .manage(PreviewProxyState::default())
+        .manage(BrowserBridgeState::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
@@ -474,6 +506,7 @@ pub fn run() {
             discover_local_ports,
             validate_preview_url,
             get_preview_proxy_url,
+            submit_browser_bridge_result,
             explain_pr,
             generate_pr_review_guide,
             draft_pr_content,

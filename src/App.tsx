@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Bot, FolderOpen, GitBranch, Globe, Plus, Settings, X } from "lucide-react";
 import {
   checkoutPrWorktree,
@@ -11,12 +11,14 @@ import {
   listModels,
   listPrs,
   listWorktrees,
+  listenBrowserCommand,
   pickRepoDirectory,
+  submitBrowserBridgeResult,
   updateConfig,
 } from "./api";
 import { AgentChat } from "./components/AgentChat";
 import { BreadcrumbMenu } from "./components/BreadcrumbMenu";
-import { LocalBrowserPane } from "./components/LocalBrowserPane";
+import { LocalBrowserPane, type LocalBrowserPaneHandle } from "./components/LocalBrowserPane";
 import { LocalChangesView } from "./components/LocalChangesView";
 import { CreatePrDialog, NewWorktreeDialog, SettingsDialog } from "./components/Modals";
 import { PrWorkspace } from "./components/PrWorkspace";
@@ -75,6 +77,9 @@ export function App() {
   const [mode, setMode] = useState<WorkspaceMode>("prs");
   const [showChat, setShowChat] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
+  const [previewMounted, setPreviewMounted] = useState(false);
+
+  const browserPaneRef = useRef<LocalBrowserPaneHandle | null>(null);
 
   // PR state
   const [prStateFilter, setPrStateFilter] = useState<PrStateFilter>("open");
@@ -275,8 +280,48 @@ export function App() {
     }
   };
 
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+
+    void listenBrowserCommand((cmd) => {
+      if (disposed) return;
+      void (async () => {
+        try {
+          setPreviewMounted(true);
+          setShowPreview(true);
+
+          let pane = browserPaneRef.current;
+          if (!pane) {
+            for (let i = 0; i < 30 && !pane && !disposed; i += 1) {
+              await new Promise<void>((resolve) => {
+                window.requestAnimationFrame(() => resolve());
+              });
+              pane = browserPaneRef.current;
+            }
+          }
+          if (disposed) return;
+          if (!pane) {
+            throw new Error("Localhost Preview pane is unavailable (open a repository first).");
+          }
+          const result = await pane.executeCommand(cmd);
+          await submitBrowserBridgeResult(cmd.requestId, result, null);
+        } catch (err) {
+          await submitBrowserBridgeResult(cmd.requestId, null, formatError(err)).catch(() => {});
+        }
+      })();
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
   const handleSendToAgent = useCallback((text: string, autoSend = false) => {
-    setShowPreview(false);
     setShowChat(true);
     setExternalPrompt({
       id: createRunId(),
@@ -286,17 +331,13 @@ export function App() {
   }, []);
 
   const toggleChat = () => {
-    setShowChat((prev) => {
-      const next = !prev;
-      if (next) setShowPreview(false);
-      return next;
-    });
+    setShowChat((prev) => !prev);
   };
 
   const togglePreview = () => {
     setShowPreview((prev) => {
       const next = !prev;
-      if (next) setShowChat(false);
+      if (next) setPreviewMounted(true);
       return next;
     });
   };
@@ -323,6 +364,8 @@ export function App() {
   };
 
   const rightDockVisible = Boolean(repo && (showChat || showPreview));
+  const isDualDock = Boolean(repo && showChat && showPreview);
+  const renderRightDock = Boolean(repo && (rightDockVisible || previewMounted));
   const localStatusTitle =
     envStatus?.zeroTelemetry !== false
       ? "Local-first mode · Zero telemetry · Click for settings"
@@ -491,7 +534,9 @@ export function App() {
         </div>
       </header>
 
-      <div className={`workspace-grid ${rightDockVisible ? "has-right-dock" : ""}`}>
+      <div
+        className={`workspace-grid ${rightDockVisible ? "has-right-dock" : ""} ${isDualDock ? "has-dual-dock" : ""}`}
+      >
         <main className="main-workspace" id="main-content">
           {!repo ? (
             <section className="welcome-empty-state" aria-label="Repository onboarding">
@@ -590,8 +635,12 @@ export function App() {
           )}
         </main>
 
-        {rightDockVisible && repo && (
-          <aside className="right-dock" aria-label="Agent and preview workspace">
+        {renderRightDock && repo && (
+          <aside
+            className={`right-dock ${isDualDock ? "is-dual" : ""}`}
+            aria-label="Agent and preview workspace"
+            hidden={!rightDockVisible || undefined}
+          >
             {showChat && (
               <AgentChat
                 repoPath={activeWorktreePath || repo.path}
@@ -603,7 +652,13 @@ export function App() {
                 onNotify={notify}
               />
             )}
-            {showPreview && <LocalBrowserPane onSendToAgent={handleSendToAgent} />}
+            {(showPreview || previewMounted) && (
+              <LocalBrowserPane
+                ref={browserPaneRef}
+                onSendToAgent={handleSendToAgent}
+                hidden={!showPreview}
+              />
+            )}
           </aside>
         )}
       </div>

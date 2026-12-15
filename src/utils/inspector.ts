@@ -1,4 +1,4 @@
-import type { ElementComment } from "../types";
+import type { BrowserPageSnapshot, ElementComment } from "../types";
 
 export function buildInspectorScript(nonce: string): string {
   const safeNonce = JSON.stringify(nonce).replace(/</g, "\\u003c");
@@ -9,6 +9,9 @@ export function buildInspectorScript(nonce: string): string {
   window.__codeDeckInspectorLoaded = true;
 
   var NONCE = ${safeNonce};
+  var MAX_CONSOLE_ENTRIES = 50;
+  var consoleEntries = [];
+  var capturingConsole = false;
   var pickerActive = false;
   var pins = [];
   var highlightedSelector = null;
@@ -20,6 +23,97 @@ export function buildInspectorScript(nonce: string): string {
   var hoverLabel = null;
   var highlightBox = null;
   var pinsLayer = null;
+
+  function formatConsoleArg(arg) {
+    if (typeof arg === "string") return arg;
+    if (arg instanceof Error) return arg.stack || arg.message || String(arg);
+    if (arg === null) return "null";
+    if (arg === undefined) return "undefined";
+    if (typeof arg === "object") {
+      try {
+        return JSON.stringify(arg);
+      } catch (_err) {
+        return String(arg);
+      }
+    }
+    return String(arg);
+  }
+
+  function recordConsole(level, message) {
+    if (capturingConsole) return;
+    capturingConsole = true;
+    try {
+      var cleanMsg = String(message || "").replace(/\\s+/g, " ").trim().slice(0, 600);
+      if (!cleanMsg) return;
+      var entry = {
+        level: level === "warn" ? "warn" : "error",
+        message: cleanMsg,
+        timestamp: new Date().toISOString(),
+      };
+      if (consoleEntries.length >= MAX_CONSOLE_ENTRIES) {
+        consoleEntries.shift();
+      }
+      consoleEntries.push(entry);
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage(
+          { type: "codedeck:console", nonce: NONCE, entry: entry },
+          "*",
+        );
+      }
+    } catch (_err) {
+      // Ignore postMessage failures
+    } finally {
+      capturingConsole = false;
+    }
+  }
+
+  if (typeof console !== "undefined") {
+    var origConsoleError = console.error;
+    var origConsoleWarn = console.warn;
+
+    console.error = function () {
+      try {
+        var parts = [];
+        for (var i = 0; i < arguments.length; i++) {
+          parts.push(formatConsoleArg(arguments[i]));
+        }
+        recordConsole("error", parts.join(" "));
+      } catch (_err) {
+        // Ignore capture error
+      }
+      if (typeof origConsoleError === "function") {
+        return origConsoleError.apply(console, arguments);
+      }
+    };
+
+    console.warn = function () {
+      try {
+        var parts = [];
+        for (var i = 0; i < arguments.length; i++) {
+          parts.push(formatConsoleArg(arguments[i]));
+        }
+        recordConsole("warn", parts.join(" "));
+      } catch (_err) {
+        // Ignore capture error
+      }
+      if (typeof origConsoleWarn === "function") {
+        return origConsoleWarn.apply(console, arguments);
+      }
+    };
+  }
+
+  window.addEventListener("error", function (ev) {
+    if (!ev) return;
+    var msg = ev.message || (ev.error ? formatConsoleArg(ev.error) : "");
+    if (!msg) return;
+    var loc = ev.filename ? " (" + ev.filename + (ev.lineno ? ":" + ev.lineno : "") + ")" : "";
+    recordConsole("error", msg + loc);
+  });
+
+  window.addEventListener("unhandledrejection", function (ev) {
+    if (!ev) return;
+    recordConsole("error", "Unhandled rejection: " + formatConsoleArg(ev.reason));
+  });
 
   function escIdent(value) {
     if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
@@ -417,6 +511,234 @@ export function buildInspectorScript(nonce: string): string {
     true,
   );
 
+  function isVisibleElement(el, rect, cs) {
+    if (!el || !rect || !cs) return false;
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    if (cs.display === "none" || cs.visibility === "hidden") return false;
+    if (cs.opacity === "0") return false;
+    return true;
+  }
+
+  function buildSnapshot() {
+    var docEl = document.documentElement;
+    var scrollWidth = docEl ? docEl.scrollWidth : 0;
+    var clientWidth = docEl ? docEl.clientWidth : window.innerWidth || 0;
+    var hasHorizontalOverflow = scrollWidth > clientWidth + 1;
+
+    var brokenImages = [];
+    var imgs = document.querySelectorAll("img");
+    for (var i = 0; i < imgs.length && brokenImages.length < 30; i++) {
+      var img = imgs[i];
+      if (isInspectorUi(img)) continue;
+      if (img.complete && img.naturalWidth === 0) {
+        brokenImages.push(img.currentSrc || img.getAttribute("src") || "(missing src)");
+      }
+    }
+
+    var consoleErrors = [];
+    var consoleWarnings = [];
+    for (var c = 0; c < consoleEntries.length; c++) {
+      if (consoleEntries[c].level === "error") {
+        consoleErrors.push(consoleEntries[c].message);
+      } else if (consoleEntries[c].level === "warn") {
+        consoleWarnings.push(consoleEntries[c].message);
+      }
+    }
+
+    var headings = [];
+    var headingNodes = document.querySelectorAll("h1, h2, h3, h4");
+    for (var h = 0; h < headingNodes.length && headings.length < 30; h++) {
+      var heading = headingNodes[h];
+      if (isInspectorUi(heading)) continue;
+      var hRect = heading.getBoundingClientRect();
+      var hCs = window.getComputedStyle(heading);
+      if (!isVisibleElement(heading, hRect, hCs)) continue;
+      var hText = (heading.innerText || heading.textContent || "").replace(/\\s+/g, " ").trim();
+      if (hText) {
+        headings.push(heading.tagName.toLowerCase() + ": " + hText.slice(0, 120));
+      }
+    }
+
+    var interactiveElements = [];
+    var controls = document.querySelectorAll(
+      "a[href], button, input, select, textarea, [role='button'], [role='link'], [role='tab'], [tabindex]:not([tabindex='-1'])",
+    );
+    for (var k = 0; k < controls.length && interactiveElements.length < 60; k++) {
+      var ctrl = controls[k];
+      if (isInspectorUi(ctrl)) continue;
+      var rect = ctrl.getBoundingClientRect();
+      var cs = window.getComputedStyle(ctrl);
+      if (!isVisibleElement(ctrl, rect, cs)) continue;
+
+      var tag = ctrl.tagName.toLowerCase();
+      var rawLabel =
+        ctrl.innerText ||
+        ctrl.textContent ||
+        (ctrl.getAttribute ? ctrl.getAttribute("aria-label") : "") ||
+        (ctrl.getAttribute ? ctrl.getAttribute("title") : "") ||
+        ctrl.value ||
+        "";
+      var cleanLabel = String(rawLabel).replace(/\\s+/g, " ").trim().slice(0, 120);
+      var item = {
+        tagName: tag,
+        role: (ctrl.getAttribute && ctrl.getAttribute("role")) || "",
+        text: cleanLabel,
+        selector: buildSelector(ctrl),
+        rect: {
+          x: Math.round(rect.left),
+          y: Math.round(rect.top),
+          width: Math.round(rect.width),
+          height: Math.round(rect.height),
+        },
+      };
+      var inputType = ctrl.getAttribute ? ctrl.getAttribute("type") : null;
+      if (inputType) item.type = inputType;
+      var href = ctrl.getAttribute ? ctrl.getAttribute("href") : null;
+      if (href) item.href = href;
+      var placeholder = ctrl.getAttribute ? ctrl.getAttribute("placeholder") : null;
+      if (placeholder) item.placeholder = placeholder;
+      if ("value" in ctrl && typeof ctrl.value === "string" && inputType !== "password") {
+        item.value = ctrl.value.slice(0, 120);
+      }
+      if (ctrl.disabled || (ctrl.getAttribute && ctrl.getAttribute("aria-disabled") === "true")) {
+        item.disabled = true;
+      }
+      interactiveElements.push(item);
+    }
+
+    var bodyText = document.body ? document.body.innerText || document.body.textContent || "" : "";
+    var textPreview = bodyText.replace(/\\s+/g, " ").trim().slice(0, 3000);
+
+    return {
+      url: window.location.href || "",
+      pathname: (window.location.pathname || "/") + (window.location.search || ""),
+      title: document.title || "",
+      viewport: {
+        width: window.innerWidth || 0,
+        height: window.innerHeight || 0,
+      },
+      scrollWidth: scrollWidth,
+      clientWidth: clientWidth,
+      hasHorizontalOverflow: hasHorizontalOverflow,
+      brokenImages: brokenImages,
+      consoleErrors: consoleErrors,
+      consoleWarnings: consoleWarnings,
+      headings: headings,
+      interactiveElements: interactiveElements,
+      textPreview: textPreview,
+    };
+  }
+
+  function sendActResult(requestId, payload) {
+    var msg = {
+      type: "codedeck:act-result",
+      nonce: NONCE,
+      requestId: requestId,
+      ok: Boolean(payload.ok),
+    };
+    if (payload.snapshot) msg.snapshot = payload.snapshot;
+    if (payload.element) msg.element = payload.element;
+    if (payload.error) msg.error = payload.error;
+    window.parent.postMessage(msg, "*");
+  }
+
+  function handleAct(data) {
+    var requestId = typeof data.requestId === "string" ? data.requestId : "";
+    var action = data.action;
+    var selector = typeof data.selector === "string" ? data.selector : "";
+    if (!selector) {
+      sendActResult(requestId, { ok: false, error: "Missing selector" });
+      return;
+    }
+
+    var target = null;
+    try {
+      target = document.querySelector(selector);
+    } catch (err) {
+      sendActResult(requestId, {
+        ok: false,
+        error: "Invalid selector: " + (err && err.message ? err.message : selector),
+      });
+      return;
+    }
+
+    if (!target) {
+      sendActResult(requestId, {
+        ok: false,
+        error: "Element not found for selector: " + selector,
+      });
+      return;
+    }
+
+    if (action === "query") {
+      sendActResult(requestId, {
+        ok: true,
+        element: serializeElement(target),
+        snapshot: buildSnapshot(),
+      });
+      return;
+    }
+
+    if (action === "click") {
+      if (typeof target.scrollIntoView === "function") {
+        target.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+      if (typeof target.focus === "function") {
+        target.focus();
+      }
+      if (typeof target.click === "function") {
+        target.click();
+      } else {
+        target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      }
+      window.setTimeout(function () {
+        sendActResult(requestId, {
+          ok: true,
+          element: serializeElement(target),
+          snapshot: buildSnapshot(),
+        });
+      }, 40);
+      return;
+    }
+
+    if (action === "fill") {
+      var val = data.value === undefined || data.value === null ? "" : String(data.value);
+      var tagName = target.tagName.toLowerCase();
+      var proto =
+        tagName === "textarea"
+          ? window.HTMLTextAreaElement && window.HTMLTextAreaElement.prototype
+          : tagName === "select"
+            ? window.HTMLSelectElement && window.HTMLSelectElement.prototype
+            : window.HTMLInputElement && window.HTMLInputElement.prototype;
+      var descriptor = proto ? Object.getOwnPropertyDescriptor(proto, "value") : null;
+      if (typeof target.focus === "function") {
+        target.focus();
+      }
+      if (descriptor && typeof descriptor.set === "function") {
+        descriptor.set.call(target, val);
+      } else if ("value" in target) {
+        target.value = val;
+      } else if (target.isContentEditable) {
+        target.textContent = val;
+      }
+      target.dispatchEvent(new Event("input", { bubbles: true }));
+      target.dispatchEvent(new Event("change", { bubbles: true }));
+      window.setTimeout(function () {
+        sendActResult(requestId, {
+          ok: true,
+          element: serializeElement(target),
+          snapshot: buildSnapshot(),
+        });
+      }, 40);
+      return;
+    }
+
+    sendActResult(requestId, {
+      ok: false,
+      error: "Unsupported action: " + String(action),
+    });
+  }
+
   window.addEventListener(
     "message",
     function (ev) {
@@ -441,6 +763,18 @@ export function buildInspectorScript(nonce: string): string {
           }
         }
         renderHighlight();
+      } else if (data.type === "codedeck:inspect") {
+        window.parent.postMessage(
+          {
+            type: "codedeck:inspect-result",
+            nonce: NONCE,
+            requestId: typeof data.requestId === "string" ? data.requestId : "",
+            snapshot: buildSnapshot(),
+          },
+          "*",
+        );
+      } else if (data.type === "codedeck:act") {
+        handleAct(data);
       }
     },
     false,
@@ -532,4 +866,79 @@ export function formatElementCommentsForAgent(baseUrl: string, comments: Element
   });
 
   return `${header}\n\n${sections.join("\n\n")}`;
+}
+
+export function formatPageReviewForAgent(
+  baseUrl: string,
+  snapshot: BrowserPageSnapshot,
+  pinnedComments?: ElementComment[],
+): string {
+  const pageUrl = baseUrl || snapshot.url || "http://localhost";
+  const overflowLabel = snapshot.hasHorizontalOverflow
+    ? `DETECTED (scrollWidth ${snapshot.scrollWidth}px > clientWidth ${snapshot.clientWidth}px)`
+    : `None (scrollWidth ${snapshot.scrollWidth}px <= clientWidth ${snapshot.clientWidth}px)`;
+
+  const lines: string[] = [
+    `Please perform a UI self-review of the localhost preview at ${pageUrl} and fix any layout, UX, accessibility, asset, or runtime issues you find:`,
+    "",
+    "### Page Overview",
+    `- **URL:** ${pageUrl}${snapshot.pathname && snapshot.pathname !== "/" ? ` (path: \`${snapshot.pathname}\`)` : ""}`,
+    `- **Title:** ${snapshot.title || "(untitled)"}`,
+    `- **Viewport:** ${snapshot.viewport.width}×${snapshot.viewport.height}px`,
+    `- **Horizontal Overflow:** ${overflowLabel}`,
+    "",
+    "### Broken Images",
+    snapshot.brokenImages.length > 0
+      ? snapshot.brokenImages.map((src) => `- \`${src}\``).join("\n")
+      : "- None",
+    "",
+    "### Console Errors",
+    snapshot.consoleErrors.length > 0
+      ? snapshot.consoleErrors.map((msg) => `- \`${msg}\``).join("\n")
+      : "- None",
+  ];
+
+  if (snapshot.consoleWarnings.length > 0) {
+    lines.push("", "### Console Warnings", ...snapshot.consoleWarnings.map((w) => `- \`${w}\``));
+  }
+
+  if (snapshot.headings.length > 0) {
+    lines.push("", "### Headings", ...snapshot.headings.map((h) => `- ${h}`));
+  }
+
+  lines.push("", `### Interactive Elements (${snapshot.interactiveElements.length})`);
+  if (snapshot.interactiveElements.length === 0) {
+    lines.push("- None detected");
+  } else {
+    for (const el of snapshot.interactiveElements) {
+      const attrs = [
+        el.role ? `role=${el.role}` : "",
+        el.type ? `type=${el.type}` : "",
+        el.disabled ? "disabled" : "",
+      ]
+        .filter(Boolean)
+        .join(", ");
+      const label = el.text || el.placeholder || el.href || "(no text)";
+      lines.push(
+        `- \`<${el.tagName}>\`${attrs ? ` (${attrs})` : ""}: "${label}" — \`${el.selector}\` (${el.rect.width}×${el.rect.height}px)`,
+      );
+    }
+  }
+
+  if (snapshot.textPreview) {
+    lines.push("", "### Text Summary", "```text", snapshot.textPreview, "```");
+  }
+
+  if (pinnedComments && pinnedComments.length > 0) {
+    lines.push("", formatElementCommentsForAgent(pageUrl, pinnedComments));
+  }
+
+  lines.push(
+    "",
+    "### Instructions",
+    "- Verify layout, responsive alignment, horizontal overflow, broken assets, console errors/warnings, and interactive UX.",
+    "- Inspect the relevant source files in this worktree, implement fixes for any bugs or UX issues, and verify with the browser tools (if enabled) and tests.",
+  );
+
+  return lines.join("\n");
 }

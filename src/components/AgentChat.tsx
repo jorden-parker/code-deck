@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { Bot, Plus, Send, Square, Trash2, Wrench } from "lucide-react";
+import { Bot, Globe, Plus, Send, Square, Trash2, Wrench } from "lucide-react";
 import {
   cancelAgentRun,
   createRunId,
@@ -35,6 +35,14 @@ function createEmptyThread(repoPath: string): SavedThread {
   };
 }
 
+function isBrowserToolName(label: string): boolean {
+  return /browser_[a-z_]+|codedeck[-_]browser/i.test(label);
+}
+
+function formatToolBadgeLabel(label: string): string {
+  return label.replace(/^mcp__.+?__/, "");
+}
+
 export function AgentChat({
   repoPath,
   config,
@@ -51,7 +59,11 @@ export function AgentChat({
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [streamingText, setStreamingText] = useState("");
   const [toolBadges, setToolBadges] = useState<string[]>([]);
+  const [enableBrowserTools, setEnableBrowserTools] = useState(
+    () => config.backend === "claude_cli",
+  );
 
+  const prevBackendRef = useRef(config.backend);
   const activeRunIdRef = useRef<string | null>(null);
   const streamingTextRef = useRef<string>("");
   const lastConsumedPromptIdRef = useRef<string | null>(null);
@@ -65,6 +77,15 @@ export function AgentChat({
   useEffect(() => {
     activeRunIdRef.current = activeRunId;
   }, [activeRunId]);
+
+  useEffect(() => {
+    if (prevBackendRef.current !== config.backend) {
+      prevBackendRef.current = config.backend;
+      setEnableBrowserTools(config.backend === "claude_cli");
+    }
+  }, [config.backend]);
+
+  const effectiveBrowserTools = config.backend === "claude_cli" && enableBrowserTools;
 
   const loadRepoThreads = useCallback(async () => {
     try {
@@ -179,6 +200,7 @@ export function AgentChat({
           prompt: trimmed,
           history: baseThread.messages,
           resumeSessionId: baseThread.sessionId,
+          enableBrowserTools: effectiveBrowserTools,
         });
 
         const assistantMsg: ChatMessage = {
@@ -208,7 +230,7 @@ export function AgentChat({
         setStreamingText("");
       }
     },
-    [activeThread, onNotify, repoPath, running],
+    [activeThread, effectiveBrowserTools, onNotify, repoPath, running],
   );
 
   useEffect(() => {
@@ -336,6 +358,22 @@ export function AgentChat({
             ))}
           </select>
         </div>
+
+        <button
+          type="button"
+          className={`chat-tools-toggle ${effectiveBrowserTools ? "is-enabled" : ""}`}
+          aria-pressed={effectiveBrowserTools}
+          onClick={() => setEnableBrowserTools((prev) => !prev)}
+          disabled={running || config.backend !== "claude_cli"}
+          title={
+            config.backend === "claude_cli"
+              ? "Allow Claude to inspect and interact with Localhost Preview"
+              : "Browser tools require the Claude CLI backend"
+          }
+        >
+          <Globe size={12} aria-hidden="true" />
+          <span>Browser tools</span>
+        </button>
       </div>
 
       <div className="chat-messages" aria-live="polite">
@@ -374,12 +412,22 @@ export function AgentChat({
             </header>
             {toolBadges.length > 0 && (
               <div className="tool-badges-row">
-                {toolBadges.map((tool) => (
-                  <span key={tool} className="badge badge-tool">
-                    <Wrench size={11} aria-hidden="true" />
-                    {tool}
-                  </span>
-                ))}
+                {toolBadges.map((tool) => {
+                  const isBrowser = isBrowserToolName(tool);
+                  return (
+                    <span
+                      key={tool}
+                      className={`badge badge-tool ${isBrowser ? "is-browser-tool" : ""}`}
+                    >
+                      {isBrowser ? (
+                        <Globe size={11} aria-hidden="true" />
+                      ) : (
+                        <Wrench size={11} aria-hidden="true" />
+                      )}
+                      {formatToolBadgeLabel(tool)}
+                    </span>
+                  );
+                })}
               </div>
             )}
             <div className="chat-msg-body">

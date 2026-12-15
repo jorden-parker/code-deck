@@ -510,6 +510,7 @@ const INSPECTOR_SCRIPT_TEMPLATE: &str = r##"(() => {
   window.__codedeckInspectorLoaded = true;
 
   const NONCE = __CODEDECK_NONCE__;
+  const MAX_CONSOLE_ENTRIES = 50;
 
   let pickerActive = false;
   let hoveredEl = null;
@@ -519,11 +520,82 @@ const INSPECTOR_SCRIPT_TEMPLATE: &str = r##"(() => {
   let highlightEl = null;
   let highlightTimer = null;
   let rafPending = false;
+  const consoleEntries = [];
 
   let hoverBox = null;
   let tooltip = null;
   let highlightBox = null;
   let pinsRoot = null;
+
+  function formatConsoleArg(arg) {
+    if (typeof arg === "string") return arg;
+    if (arg instanceof Error) return arg.stack || arg.message || String(arg);
+    if (arg === null || typeof arg !== "object") return String(arg);
+    try {
+      return JSON.stringify(arg);
+    } catch (_) {
+      return String(arg);
+    }
+  }
+
+  function recordConsoleEntry(level, message) {
+    const entry = {
+      level,
+      message: String(message || "").slice(0, 1000),
+      timestamp: new Date().toISOString(),
+    };
+    consoleEntries.push(entry);
+    if (consoleEntries.length > MAX_CONSOLE_ENTRIES) {
+      consoleEntries.shift();
+    }
+    try {
+      window.parent.postMessage(
+        {
+          type: "codedeck:console",
+          nonce: NONCE,
+          entry,
+        },
+        "*"
+      );
+    } catch (_) {}
+  }
+
+  (function installConsoleCapture() {
+    if (typeof console === "undefined") return;
+    const origError = typeof console.error === "function" ? console.error.bind(console) : null;
+    const origWarn = typeof console.warn === "function" ? console.warn.bind(console) : null;
+
+    console.error = function (...args) {
+      try {
+        recordConsoleEntry("error", args.map(formatConsoleArg).join(" "));
+      } catch (_) {}
+      if (origError) return origError(...args);
+    };
+
+    console.warn = function (...args) {
+      try {
+        recordConsoleEntry("warn", args.map(formatConsoleArg).join(" "));
+      } catch (_) {}
+      if (origWarn) return origWarn(...args);
+    };
+
+    window.addEventListener("error", (ev) => {
+      const base =
+        (ev && ev.message) ||
+        (ev && ev.error && ev.error.message) ||
+        "Uncaught error";
+      const loc =
+        ev && ev.filename
+          ? ` (${ev.filename}:${ev.lineno || 0}:${ev.colno || 0})`
+          : "";
+      recordConsoleEntry("error", base + loc);
+    });
+
+    window.addEventListener("unhandledrejection", (ev) => {
+      const reason = ev ? ev.reason : "Unknown rejection";
+      recordConsoleEntry("error", "Unhandled rejection: " + formatConsoleArg(reason));
+    });
+  })();
 
   function rootContainer() {
     return document.body || document.documentElement;
@@ -756,6 +828,188 @@ const INSPECTOR_SCRIPT_TEMPLATE: &str = r##"(() => {
     };
   }
 
+  function isVisibleElement(el) {
+    if (!(el instanceof Element) || isInspectorNode(el)) return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const cs = window.getComputedStyle(el);
+    return cs.display !== "none" && cs.visibility !== "hidden" && cs.opacity !== "0";
+  }
+
+  function cleanElementText(el, maxLen) {
+    return (el.innerText || el.textContent || "")
+      .trim()
+      .replace(/\s+/g, " ")
+      .slice(0, maxLen);
+  }
+
+  function getInteractiveLabel(el) {
+    const raw =
+      el.innerText ||
+      el.textContent ||
+      (typeof el.value === "string" ? el.value : "") ||
+      el.getAttribute("aria-label") ||
+      el.getAttribute("placeholder") ||
+      el.getAttribute("title") ||
+      "";
+    return String(raw).trim().replace(/\s+/g, " ").slice(0, 120);
+  }
+
+  function buildSnapshot() {
+    const docEl = document.documentElement;
+    const scrollWidth = docEl ? docEl.scrollWidth : 0;
+    const clientWidth = docEl ? docEl.clientWidth : 0;
+
+    const brokenImages = Array.from(document.querySelectorAll("img"))
+      .filter((img) => !isInspectorNode(img) && (!img.complete || img.naturalWidth === 0))
+      .slice(0, 30)
+      .map((img) => ({
+        selector: buildSelector(img),
+        src: img.currentSrc || img.getAttribute("src") || "",
+        alt: img.getAttribute("alt") || "",
+      }));
+
+    const headings = Array.from(document.querySelectorAll("h1, h2, h3, h4, h5, h6"))
+      .filter((h) => isVisibleElement(h))
+      .slice(0, 30)
+      .map((h) => ({
+        tag: h.tagName.toLowerCase(),
+        text: cleanElementText(h, 140),
+        selector: buildSelector(h),
+      }));
+
+    const interactiveElements = Array.from(
+      document.querySelectorAll(
+        'button, a[href], input:not([type="hidden"]), select, textarea, [role="button"], [role="link"]'
+      )
+    )
+      .filter((el) => isVisibleElement(el))
+      .slice(0, 60)
+      .map((el) => {
+        const rect = el.getBoundingClientRect();
+        return {
+          selector: buildSelector(el),
+          tag: el.tagName.toLowerCase(),
+          role: el.getAttribute("role") || "",
+          text: getInteractiveLabel(el),
+          disabled: Boolean(el.disabled || el.getAttribute("aria-disabled") === "true"),
+          rect: {
+            x: Math.round(rect.x),
+            y: Math.round(rect.y),
+            width: Math.round(rect.width),
+            height: Math.round(rect.height),
+          },
+        };
+      });
+
+    return {
+      url: location.href,
+      pathname: location.pathname + location.search,
+      title: document.title,
+      viewport: {
+        width: window.innerWidth,
+        height: window.innerHeight,
+      },
+      scrollWidth,
+      clientWidth,
+      hasHorizontalOverflow: scrollWidth > window.innerWidth + 1,
+      brokenImages,
+      consoleErrors: consoleEntries.filter((e) => e.level === "error"),
+      consoleWarnings: consoleEntries.filter((e) => e.level === "warn"),
+      headings,
+      interactiveElements,
+      textPreview: document.body ? document.body.innerText.trim().slice(0, 3000) : "",
+    };
+  }
+
+  function setNativeValue(el, value) {
+    const proto =
+      el instanceof HTMLTextAreaElement
+        ? HTMLTextAreaElement.prototype
+        : el instanceof HTMLSelectElement
+        ? HTMLSelectElement.prototype
+        : el instanceof HTMLInputElement
+        ? HTMLInputElement.prototype
+        : Object.getPrototypeOf(el);
+    const descriptor = proto ? Object.getOwnPropertyDescriptor(proto, "value") : null;
+    if (descriptor && typeof descriptor.set === "function") {
+      descriptor.set.call(el, value);
+    } else {
+      el.value = value;
+    }
+  }
+
+  function postActResult(requestId, payload) {
+    window.parent.postMessage(
+      Object.assign(
+        {
+          type: "codedeck:act-result",
+          nonce: NONCE,
+          requestId,
+        },
+        payload
+      ),
+      "*"
+    );
+  }
+
+  function handleActMessage(data) {
+    const requestId = data.requestId;
+    const action = data.action;
+    const selector = typeof data.selector === "string" ? data.selector : "";
+    const el = selector ? safeQueryOne(selector) : null;
+
+    if (!el) {
+      postActResult(requestId, {
+        ok: false,
+        error: selector
+          ? "Element not found for selector: " + selector
+          : "Missing CSS selector",
+      });
+      return;
+    }
+
+    if (action === "click") {
+      try {
+        el.scrollIntoView({ behavior: "instant", block: "center", inline: "nearest" });
+      } catch (_) {
+        try {
+          el.scrollIntoView({ block: "center", inline: "nearest" });
+        } catch (_) {}
+      }
+      if (typeof el.click === "function") {
+        el.click();
+      } else {
+        el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      }
+      setTimeout(() => {
+        postActResult(requestId, { ok: true, snapshot: buildSnapshot() });
+      }, 120);
+      return;
+    }
+
+    if (action === "fill") {
+      const nextValue = typeof data.value === "string" ? data.value : String(data.value ?? "");
+      if (typeof el.focus === "function") {
+        el.focus();
+      }
+      setNativeValue(el, nextValue);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+      setTimeout(() => {
+        postActResult(requestId, { ok: true, snapshot: buildSnapshot() });
+      }, 80);
+      return;
+    }
+
+    if (action === "query") {
+      postActResult(requestId, { ok: true, element: extractElementPayload(el) });
+      return;
+    }
+
+    postActResult(requestId, { ok: false, error: "Unsupported action: " + String(action) });
+  }
+
   function renderPins() {
     if (!ensureOverlayUi()) return;
     pinsRoot.innerHTML = "";
@@ -957,6 +1211,20 @@ const INSPECTOR_SCRIPT_TEMPLATE: &str = r##"(() => {
       case "codedeck:highlight":
         highlightSelector(e.data.selector || null);
         break;
+      case "codedeck:inspect":
+        window.parent.postMessage(
+          {
+            type: "codedeck:inspect-result",
+            nonce: NONCE,
+            requestId: e.data.requestId,
+            snapshot: buildSnapshot(),
+          },
+          "*"
+        );
+        break;
+      case "codedeck:act":
+        handleActMessage(e.data);
+        break;
     }
   });
 })();"##;
@@ -1059,6 +1327,10 @@ mod tests {
         assert!(lower_head.contains(&format!("content-length: {}\r\n", resp_body.len())));
         assert!(resp_body.contains(r#"<script data-codedeck-inspector="1">"#));
         assert!(resp_body.contains(r#"const NONCE = "nonce-abc";"#));
+        assert!(resp_body.contains("codedeck:console"));
+        assert!(resp_body.contains("codedeck:inspect-result"));
+        assert!(resp_body.contains("codedeck:act-result"));
+        assert!(resp_body.contains("buildSnapshot"));
         assert!(resp_body.contains("<main id=\"app\">Hi</main>"));
     }
 

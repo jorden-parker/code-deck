@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LocalBrowserPane } from "./LocalBrowserPane";
 import * as api from "../api";
-import type { PickedElement } from "../types";
+import type { BrowserPageSnapshot, PickedElement } from "../types";
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
@@ -170,5 +170,136 @@ describe("LocalBrowserPane", () => {
 
     expect(pickButton).toHaveAttribute("aria-pressed", "true");
     expect(screen.queryByText("<button#checkout-submit>")).not.toBeInTheDocument();
+  });
+
+  it("posts codedeck:inspect on Review Page click and sends snapshot details to the agent", async () => {
+    const onSendToAgent = vi.fn();
+    render(<LocalBrowserPane onSendToAgent={onSendToAgent} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: ":5173 (vite)" }));
+    const iframe = (await screen.findByTitle("Localhost application preview")) as HTMLIFrameElement;
+
+    const postMessageSpy = vi.spyOn(iframe.contentWindow!, "postMessage");
+    const reviewButton = screen.getByRole("button", { name: /Review Page/i });
+    fireEvent.click(reviewButton);
+
+    let inspectRequestId = "";
+    await waitFor(() => {
+      const call = postMessageSpy.mock.calls.find(
+        ([payload]) =>
+          payload &&
+          typeof payload === "object" &&
+          (payload as { type?: string }).type === "codedeck:inspect",
+      );
+      expect(call).toBeDefined();
+      const payload = call![0] as { type: string; nonce: string; requestId: string };
+      expect(payload.nonce).toBe("test-nonce-123");
+      expect(typeof payload.requestId).toBe("string");
+      inspectRequestId = payload.requestId;
+    });
+
+    const snapshot: BrowserPageSnapshot = {
+      url: "http://localhost:5173/checkout",
+      pathname: "/checkout",
+      title: "Checkout",
+      viewport: { width: 390, height: 844 },
+      scrollWidth: 640,
+      clientWidth: 390,
+      hasHorizontalOverflow: true,
+      brokenImages: ["/assets/missing-logo.png"],
+      consoleErrors: ["Uncaught TypeError: Cannot read properties of null (reading 'total')"],
+      consoleWarnings: ["Deprecated prop used in SummaryCard"],
+      headings: ["h1: Checkout"],
+      interactiveElements: [
+        {
+          tagName: "button",
+          role: "button",
+          text: "Pay $42.00",
+          selector: "#checkout-submit",
+          rect: { x: 24, y: 620, width: 342, height: 44 },
+        },
+      ],
+      textPreview: "Checkout Order total $42.00",
+    };
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: {
+            type: "codedeck:inspect-result",
+            nonce: "test-nonce-123",
+            requestId: inspectRequestId,
+            snapshot,
+          },
+        }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(onSendToAgent).toHaveBeenCalledTimes(1);
+    });
+
+    const [prompt, autoSend] = onSendToAgent.mock.calls[0];
+    expect(autoSend).toBe(true);
+    expect(prompt).toContain("http://localhost:5173");
+    expect(prompt).toContain("390×844px");
+    expect(prompt).toContain("DETECTED");
+    expect(prompt).toContain("640px > clientWidth 390px");
+    expect(prompt).toContain("Cannot read properties of null");
+    expect(prompt).toContain("/assets/missing-logo.png");
+    expect(prompt).toContain("#checkout-submit");
+  });
+
+  it("renders a console error badge when codedeck:console errors arrive", async () => {
+    const onSendToAgent = vi.fn();
+    render(<LocalBrowserPane onSendToAgent={onSendToAgent} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: ":5173 (vite)" }));
+    await screen.findByTitle("Localhost application preview");
+
+    expect(screen.queryByRole("button", { name: /console error/i })).not.toBeInTheDocument();
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: {
+            type: "codedeck:console",
+            nonce: "test-nonce-123",
+            entry: {
+              level: "warn",
+              message: "Minor warning",
+              timestamp: "2026-12-15T11:50:00Z",
+            },
+          },
+        }),
+      );
+    });
+
+    expect(screen.queryByRole("button", { name: /console error/i })).not.toBeInTheDocument();
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: {
+            type: "codedeck:console",
+            nonce: "test-nonce-123",
+            entry: {
+              level: "error",
+              message: "ReferenceError: checkoutTotal is not defined",
+              timestamp: "2026-12-15T11:50:01Z",
+            },
+          },
+        }),
+      );
+    });
+
+    const badge = await screen.findByRole("button", { name: /1 console error/i });
+    expect(badge).toBeInTheDocument();
+
+    fireEvent.click(badge);
+    expect(onSendToAgent).toHaveBeenCalledTimes(1);
+    const [prompt, autoSend] = onSendToAgent.mock.calls[0];
+    expect(autoSend).toBe(true);
+    expect(prompt).toContain("ReferenceError: checkoutTotal is not defined");
   });
 });
