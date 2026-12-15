@@ -239,9 +239,11 @@ interface DemoState {
   threads: SavedThread[];
   usage: UsageSummary;
   sessionCostUsd: number;
+  sessionAllowEdits: boolean;
   cancelledRunIds: Set<string>;
   streamSubscribers: Set<(event: AgentStreamEvent) => void>;
   approvalSubscribers: Set<(event: AgentApprovalRequest) => void>;
+  pendingApprovals: Map<string, (decision: ApprovalDecision) => void>;
 }
 
 function createInitialState(): DemoState {
@@ -460,17 +462,17 @@ function createInitialState(): DemoState {
 
   return {
     config: {
-      backend: "claude_cli",
-      baseUrl: null,
-      apiKeyCommand: null,
-      tokenRefreshCommand: null,
+      backend: "direct_proxy",
+      baseUrl: "https://proxy.corp.internal",
+      apiKeyCommand: "jq -r '.token' ~/.corp-proxy-token.json",
+      tokenRefreshCommand: "corp-auth refresh",
       model: "sonnet",
       exploreModel: "haiku",
       effort: "medium",
       recentRepos: [DEMO_REPO_PATH],
       prPollSeconds: 0,
       browserCheckMode: "auto",
-      dailyBudgetUsd: null,
+      dailyBudgetUsd: 5,
       budgetMode: "warn",
       priceMultiplier: 1,
       autoApproveEdits: false,
@@ -514,14 +516,16 @@ function createInitialState(): DemoState {
       todayInputTokens: 28400,
       todayOutputTokens: 3200,
       todayCacheReadTokens: 215000,
-      dailyBudgetUsd: null,
+      dailyBudgetUsd: 5,
       budgetMode: "warn",
       budgetExceeded: false,
     },
     sessionCostUsd: 0,
+    sessionAllowEdits: false,
     cancelledRunIds: new Set<string>(),
     streamSubscribers: new Set<(event: AgentStreamEvent) => void>(),
     approvalSubscribers: new Set<(event: AgentApprovalRequest) => void>(),
+    pendingApprovals: new Map<string, (decision: ApprovalDecision) => void>(),
   };
 }
 
@@ -1093,7 +1097,61 @@ export const demoApi = {
       await sleep(30);
     }
 
-    const text = await streamTextChunks(params.runId, chunks, 35);
+    let deniedEdit = false;
+    if (
+      !state.cancelledRunIds.has(params.runId) &&
+      state.config.backend === "direct_proxy" &&
+      !state.config.autoApproveEdits &&
+      !state.sessionAllowEdits &&
+      state.approvalSubscribers.size > 0
+    ) {
+      const approvalId = `demo-approval-${Date.now()}`;
+      const decision = await new Promise<ApprovalDecision>((resolve) => {
+        state.pendingApprovals.set(approvalId, resolve);
+        const req: AgentApprovalRequest = {
+          approvalId,
+          runId: params.runId,
+          tool: "edit_file",
+          summary: "Edit src/webhooks/idempotencyStore.ts (re-issue SET NX EX on TTL race)",
+          detail: [
+            "- if (existing === null) {",
+            '-   return "acquired";',
+            "- }",
+            "+ if (existing === null) {",
+            "+   const retried = await this.client.set(redisKey, payloadHash, { NX: true, EX: this.ttlSeconds });",
+            '+   if (retried === "OK") return "acquired";',
+            "+ }",
+          ].join("\n"),
+          path: "src/webhooks/idempotencyStore.ts",
+          command: null,
+        };
+        for (const sub of state.approvalSubscribers) {
+          sub(req);
+        }
+      });
+
+      if (decision === "allow_session") {
+        state.sessionAllowEdits = true;
+      }
+      if (decision === "deny") {
+        deniedEdit = true;
+      } else {
+        emitStream({
+          runId: params.runId,
+          kind: "tool",
+          text: "edit_file",
+          done: false,
+        });
+      }
+    }
+
+    const finalChunks = deniedEdit
+      ? [
+          "Skipped editing `src/webhooks/idempotencyStore.ts` per your approval decision. ",
+          "Let me know if you want a different approach or just a patch snippet.",
+        ]
+      : chunks;
+    const text = await streamTextChunks(params.runId, finalChunks, 35);
 
     const turnInputTokens = 1850;
     const turnOutputTokens = 420;
@@ -1149,6 +1207,10 @@ export const demoApi = {
 
   async cancelAgentRun(runId: string): Promise<boolean> {
     state.cancelledRunIds.add(runId);
+    for (const [id, resolve] of state.pendingApprovals.entries()) {
+      state.pendingApprovals.delete(id);
+      resolve("deny");
+    }
     return true;
   },
 
@@ -1163,7 +1225,11 @@ export const demoApi = {
     };
   },
 
-  async resolveAgentApproval(_approvalId: string, _decision: ApprovalDecision): Promise<boolean> {
+  async resolveAgentApproval(approvalId: string, decision: ApprovalDecision): Promise<boolean> {
+    const resolver = state.pendingApprovals.get(approvalId);
+    if (!resolver) return false;
+    state.pendingApprovals.delete(approvalId);
+    resolver(decision);
     return true;
   },
 
