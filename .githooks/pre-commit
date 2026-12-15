@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo "==> Running pre-commit checks..."
+
+echo "==> 1. Checking formatting (Prettier)..."
+./node_modules/.bin/prettier --check .
+
+echo "==> 2. Running ESLint..."
+./node_modules/.bin/eslint .
+
+echo "==> 3. Running TypeScript typecheck..."
+./node_modules/.bin/tsc --noEmit
+
+echo "==> 4. Running frontend tests (Vitest)..."
+./node_modules/.bin/vitest run
+
+echo "==> 5. Checking Rust formatting..."
+cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+
+echo "==> 6. Running Rust clippy..."
+cargo clippy --offline --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+echo "==> 7. Running Rust unit tests..."
+cargo test --offline --manifest-path src-tauri/Cargo.toml
+
+echo "==> All pre-commit checks passed!"

@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+commit_msg_file="$1"
+
+# Read the first non-comment, non-empty line
+commit_msg=$(grep -v '^#' "$commit_msg_file" | head -n 1 || true)
+
+# Allow Merge branch/PR commits or Revert commits
+if [[ "$commit_msg" =~ ^Merge ]]; then
+    exit 0
+fi
+
+if [[ "$commit_msg" =~ ^Revert ]]; then
+    exit 0
+fi
+
+# Conventional Commits regex
+# ^(feat|fix|chore|docs|style|refactor|perf|test|build|ci|revert)(\([a-z0-9._/-]+\))?(!)?: .+
+pattern="^(feat|fix|chore|docs|style|refactor|perf|test|build|ci|revert)(\([a-z0-9._/-]+\))?(!)?: .+"
+
+if [[ ! "$commit_msg" =~ $pattern ]]; then
+    echo "ERROR: Invalid commit message format."
+    echo "Your commit message was: '$commit_msg'"
+    echo ""
+    echo "Conventional Commits format is required:"
+    echo "  type(scope): description"
+    echo ""
+    echo "Allowed types:"
+    echo "  feat, fix, chore, docs, style, refactor, perf, test, build, ci, revert"
+    echo ""
+    echo "Examples:"
+    echo "  feat(worktree): add multi-worktree switching"
+    echo "  fix(proxy): handle bedrock rate limit retries"
+    echo "  docs: update README with security guarantees"
+    exit 1
+fi
