@@ -221,7 +221,7 @@ export function DiffViewer({
                                       onClick={() => openNoteComposer(noteKey)}
                                       aria-label={`Ask agent about ${displayPath} line ${lineNumber ?? ""}`}
                                     >
-                                      <MessageSquarePlus size={12} aria-hidden="true" />+ Ask Agent
+                                      <MessageSquarePlus size={12} aria-hidden="true" />+ Ask
                                     </button>
                                   )}
                                 </div>
@@ -314,7 +314,6 @@ export function DiffViewer({
                                         }`}
                                       >
                                         <MessageSquarePlus size={12} aria-hidden="true" />+ Ask
-                                        Agent
                                       </button>
                                     )}
                                   </div>

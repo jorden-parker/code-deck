@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { Bot, Plus, Send, Square, Terminal, Trash2, Wrench } from "lucide-react";
+import { Bot, Plus, Send, Square, Trash2, Wrench } from "lucide-react";
 import {
   cancelAgentRun,
   createRunId,
@@ -271,10 +271,9 @@ export function AgentChat({
     <section className="panel agent-chat-pane" aria-label="Agent chat">
       <header className="panel-header">
         <div className="panel-title-row">
-          <Bot size={16} aria-hidden="true" />
+          <Bot size={15} aria-hidden="true" />
           <h2 className="panel-title">Agent Chat</h2>
-          <span className="badge badge-neutral">
-            <Terminal size={11} aria-hidden="true" />
+          <span className="panel-subtitle">
             {config.backend === "claude_cli" ? "Claude CLI" : "Direct Proxy"}
           </span>
         </div>

@@ -1,15 +1,5 @@
 import { useCallback, useEffect, useId, useState } from "react";
-import {
-  Bot,
-  FolderOpen,
-  GitBranch,
-  GitPullRequest,
-  Globe,
-  Layers,
-  Settings,
-  ShieldCheck,
-  X,
-} from "lucide-react";
+import { Bot, FolderOpen, GitBranch, Globe, Settings, X } from "lucide-react";
 import {
   checkoutPrWorktree,
   createRunId,
@@ -69,7 +59,7 @@ export function App() {
   const [activeWorktreePath, setActiveWorktreePath] = useState<string>("");
 
   const [mode, setMode] = useState<WorkspaceMode>("prs");
-  const [showChat, setShowChat] = useState(true);
+  const [showChat, setShowChat] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
 
   // PR state
@@ -275,6 +265,7 @@ export function App() {
   };
 
   const handleSendToAgent = useCallback((text: string, autoSend = false) => {
+    setShowPreview(false);
     setShowChat(true);
     setExternalPrompt({
       id: createRunId(),
@@ -282,6 +273,34 @@ export function App() {
       autoSend,
     });
   }, []);
+
+  const toggleChat = () => {
+    setShowChat((prev) => {
+      const next = !prev;
+      if (next) setShowPreview(false);
+      return next;
+    });
+  };
+
+  const togglePreview = () => {
+    setShowPreview((prev) => {
+      const next = !prev;
+      if (next) setShowChat(false);
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if (!showChat && !showPreview) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !settingsOpen && !newWorktreeOpen && !createPrOpen) {
+        setShowChat(false);
+        setShowPreview(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showChat, showPreview, settingsOpen, newWorktreeOpen, createPrOpen]);
 
   const handlePrMutated = async () => {
     if (!repo) return;
@@ -292,39 +311,48 @@ export function App() {
   };
 
   const rightDockVisible = Boolean(repo && (showChat || showPreview));
+  const localStatusTitle =
+    envStatus?.zeroTelemetry !== false
+      ? "Local-first mode · Zero telemetry · Click for settings"
+      : "Local mode · Click for settings";
 
   return (
     <div className="app-shell">
       <header className="topbar">
         <div className="topbar-left">
-          <div className="brand">
-            <Layers size={18} aria-hidden="true" />
+          <div className="brand" title="Code Deck">
+            <svg
+              className="brand-mark"
+              width="16"
+              height="16"
+              viewBox="0 0 16 16"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path d="M8 2L14.5 13.5H1.5L8 2Z" fill="currentColor" />
+            </svg>
             <span className="brand-name">Code Deck</span>
           </div>
 
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => void handleChooseRepo()}
-          >
-            <FolderOpen size={14} aria-hidden="true" />
-            Open Repo
-          </button>
+          <span className="breadcrumb-sep" aria-hidden="true">
+            /
+          </span>
 
-          {config.recentRepos.length > 0 && (
-            <div className="topbar-select-group">
+          {config.recentRepos.length > 0 ? (
+            <div className="topbar-breadcrumb-item">
               <label htmlFor={recentRepoSelectId} className="visually-hidden">
                 Recent repositories
               </label>
               <select
                 id={recentRepoSelectId}
+                className="breadcrumb-select"
                 value={repo?.path ?? ""}
                 onChange={(e) => {
                   if (e.target.value) void openRepositoryPath(e.target.value);
                 }}
               >
                 <option value="" disabled>
-                  Recent repositories...
+                  Select repo...
                 </option>
                 {config.recentRepos.map((path) => (
                   <option key={path} value={path}>
@@ -332,141 +360,137 @@ export function App() {
                   </option>
                 ))}
               </select>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Open Repo"
+                title="Open repository folder"
+                onClick={() => void handleChooseRepo()}
+              >
+                <FolderOpen size={14} aria-hidden="true" />
+              </button>
             </div>
+          ) : (
+            <button
+              type="button"
+              className="breadcrumb-btn"
+              onClick={() => void handleChooseRepo()}
+            >
+              <FolderOpen size={14} aria-hidden="true" />
+              <span>Open Repo</span>
+            </button>
           )}
 
           {repo && worktrees.length > 0 && (
-            <div className="topbar-select-group">
-              <GitBranch size={14} aria-hidden="true" className="muted-icon" />
-              <label htmlFor={worktreeSelectId} className="visually-hidden">
-                Active git worktree
-              </label>
-              <select
-                id={worktreeSelectId}
-                value={activeWorktreePath}
-                onChange={(e) => setActiveWorktreePath(e.target.value)}
+            <>
+              <span className="breadcrumb-sep" aria-hidden="true">
+                /
+              </span>
+              <div className="topbar-breadcrumb-item">
+                <GitBranch size={13} aria-hidden="true" className="muted-icon" />
+                <label htmlFor={worktreeSelectId} className="visually-hidden">
+                  Active git worktree
+                </label>
+                <select
+                  id={worktreeSelectId}
+                  className="breadcrumb-select"
+                  value={activeWorktreePath}
+                  onChange={(e) => setActiveWorktreePath(e.target.value)}
+                >
+                  {worktrees.map((wt) => (
+                    <option key={wt.path} value={wt.path}>
+                      {wt.branch ?? wt.head}
+                      {wt.isMain ? " (main)" : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </>
+          )}
+
+          {repo && (
+            <nav className="header-mode-nav" aria-label="Workspace navigation">
+              <button
+                type="button"
+                className={`header-mode-tab ${mode === "prs" ? "is-active" : ""}`}
+                aria-current={mode === "prs" ? "page" : undefined}
+                onClick={() => setMode("prs")}
               >
-                {worktrees.map((wt) => (
-                  <option key={wt.path} value={wt.path}>
-                    {wt.branch ?? wt.head}
-                    {wt.isMain ? " (main)" : ""}
-                  </option>
-                ))}
-              </select>
-            </div>
+                Pull Requests
+              </button>
+              <button
+                type="button"
+                className={`header-mode-tab ${mode === "local" ? "is-active" : ""}`}
+                aria-current={mode === "local" ? "page" : undefined}
+                onClick={() => setMode("local")}
+              >
+                Changes
+              </button>
+            </nav>
           )}
         </div>
 
         <div className="topbar-right">
-          <span className="security-pill" title="Local-first workspace with zero telemetry">
-            <ShieldCheck size={13} aria-hidden="true" />
-            {envStatus?.zeroTelemetry !== false ? "Zero Telemetry" : "Local Mode"}
-          </span>
-
           {repo && (
             <>
               <button
                 type="button"
-                className={`btn btn-sm ${showChat ? "btn-primary" : "btn-secondary"}`}
+                className={`topbar-toggle-btn ${showChat ? "is-active" : ""}`}
                 aria-pressed={showChat}
-                onClick={() => setShowChat((v) => !v)}
+                onClick={toggleChat}
               >
                 <Bot size={14} aria-hidden="true" />
-                Agent Chat
+                <span>Agent</span>
               </button>
 
               <button
                 type="button"
-                className={`btn btn-sm ${showPreview ? "btn-primary" : "btn-secondary"}`}
+                className={`topbar-toggle-btn ${showPreview ? "is-active" : ""}`}
                 aria-pressed={showPreview}
-                onClick={() => setShowPreview((v) => !v)}
+                onClick={togglePreview}
               >
                 <Globe size={14} aria-hidden="true" />
-                Preview
+                <span>Preview</span>
               </button>
             </>
           )}
 
           <button
             type="button"
-            className="btn btn-ghost btn-sm"
+            className="local-status-btn"
+            title={localStatusTitle}
             onClick={() => setSettingsOpen(true)}
           >
-            <Settings size={14} aria-hidden="true" />
-            Settings
+            <span className="status-dot is-ok" aria-hidden="true" />
+            <span>Local</span>
+          </button>
+
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Settings"
+            title="Settings"
+            onClick={() => setSettingsOpen(true)}
+          >
+            <Settings size={15} aria-hidden="true" />
           </button>
         </div>
       </header>
 
       <div className={`workspace-grid ${rightDockVisible ? "has-right-dock" : ""}`}>
-        <nav className="left-rail" aria-label="Workspace navigation">
-          <div className="nav-section">
-            <button
-              type="button"
-              className={`nav-item ${mode === "prs" ? "is-active" : ""}`}
-              aria-current={mode === "prs" ? "page" : undefined}
-              onClick={() => setMode("prs")}
-            >
-              <GitPullRequest size={15} aria-hidden="true" />
-              <span>Pull Requests</span>
-              {prs.length > 0 && <span className="nav-count">{prs.length}</span>}
-            </button>
-
-            <button
-              type="button"
-              className={`nav-item ${mode === "local" ? "is-active" : ""}`}
-              aria-current={mode === "local" ? "page" : undefined}
-              onClick={() => setMode("local")}
-            >
-              <GitBranch size={15} aria-hidden="true" />
-              <span>Changes &amp; Worktrees</span>
-              {worktrees.length > 0 && <span className="nav-count">{worktrees.length}</span>}
-            </button>
-          </div>
-
-          {repo && (
-            <div className="repo-meta-card">
-              <div className="repo-meta-name">{repo.name}</div>
-              {repo.githubSlug && <div className="repo-meta-slug">{repo.githubSlug}</div>}
-              <div className="repo-meta-row">
-                <span>Branch:</span>
-                <code>{repo.branch}</code>
-              </div>
-              <div className="repo-meta-row">
-                <span>Modified files:</span>
-                <strong>{repo.dirtyCount}</strong>
-              </div>
-            </div>
-          )}
-
-          {envStatus && (
-            <div className="env-status-card">
-              <div className="env-row">
-                <span>Git</span>
-                <span className={envStatus.gitInstalled ? "status-ok" : "status-bad"}>
-                  {envStatus.gitInstalled ? "Ready" : "Missing"}
-                </span>
-              </div>
-              <div className="env-row">
-                <span>GitHub CLI</span>
-                <span className={envStatus.ghStatus.authenticated ? "status-ok" : "status-warn"}>
-                  {envStatus.ghStatus.authenticated ? "Auth OK" : "Check auth"}
-                </span>
-              </div>
-              <div className="env-row">
-                <span>Claude CLI</span>
-                <span className={envStatus.claudeInstalled ? "status-ok" : "status-warn"}>
-                  {envStatus.claudeInstalled ? "Ready" : "Not found"}
-                </span>
-              </div>
-            </div>
-          )}
-        </nav>
-
         <main className="main-workspace" id="main-content">
           {!repo ? (
             <section className="welcome-empty-state" aria-label="Repository onboarding">
-              <Layers size={40} aria-hidden="true" />
+              <svg
+                className="welcome-logo"
+                width="36"
+                height="36"
+                viewBox="0 0 16 16"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path d="M8 2L14.5 13.5H1.5L8 2Z" fill="currentColor" />
+              </svg>
               <h1>Open a Git Repository</h1>
               <p className="muted-text">
                 Code Deck runs locally with zero telemetry—inspect GitHub PRs, run AI review tours,

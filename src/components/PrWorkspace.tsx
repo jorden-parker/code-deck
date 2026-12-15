@@ -3,10 +3,8 @@ import {
   AlertTriangle,
   ArrowRight,
   Bot,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Clock,
   ExternalLink,
   FileDiff,
   GitBranch,
@@ -21,7 +19,6 @@ import {
   Sparkles,
   Square,
   Wrench,
-  XCircle,
 } from "lucide-react";
 import {
   cancelAgentRun,
@@ -78,26 +75,26 @@ interface PrWorkspaceProps {
   onNotify: (message: string, kind?: "info" | "success" | "error") => void;
 }
 
-function renderChecksBadge(checksState: string) {
+function renderChecksStatus(checksState: string) {
   switch (checksState) {
     case "SUCCESS":
       return (
-        <span className="badge badge-success">
-          <CheckCircle2 size={11} aria-hidden="true" />
+        <span className="inline-status is-ok">
+          <span className="status-dot is-ok" aria-hidden="true" />
           Checks passed
         </span>
       );
     case "FAILURE":
       return (
-        <span className="badge badge-danger">
-          <XCircle size={11} aria-hidden="true" />
+        <span className="inline-status is-bad">
+          <span className="status-dot is-bad" aria-hidden="true" />
           Checks failing
         </span>
       );
     case "PENDING":
       return (
-        <span className="badge badge-warning">
-          <Clock size={11} aria-hidden="true" />
+        <span className="inline-status is-warn">
+          <span className="status-dot is-warn" aria-hidden="true" />
           Checks pending
         </span>
       );
@@ -106,15 +103,25 @@ function renderChecksBadge(checksState: string) {
   }
 }
 
-function renderReviewDecisionBadge(decision: string) {
+function renderReviewDecisionStatus(decision: string) {
   if (decision === "APPROVED") {
-    return <span className="badge badge-success">Approved</span>;
+    return (
+      <span className="inline-status is-ok">
+        <span className="status-dot is-ok" aria-hidden="true" />
+        Approved
+      </span>
+    );
   }
   if (decision === "CHANGES_REQUESTED") {
-    return <span className="badge badge-danger">Changes requested</span>;
+    return (
+      <span className="inline-status is-bad">
+        <span className="status-dot is-bad" aria-hidden="true" />
+        Changes requested
+      </span>
+    );
   }
   if (decision === "REVIEW_REQUIRED") {
-    return <span className="badge badge-neutral">Review required</span>;
+    return <span className="inline-status">Review required</span>;
   }
   return null;
 }
@@ -433,6 +440,20 @@ export function PrWorkspace({
     <div className="pr-workspace">
       <section className="pr-list-column" aria-label="Pull request list">
         <div className="pr-list-controls">
+          <div className="search-field">
+            <Search size={13} aria-hidden="true" className="search-icon" />
+            <label htmlFor={searchInputId} className="visually-hidden">
+              Filter pull requests
+            </label>
+            <input
+              id={searchInputId}
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search pull requests..."
+            />
+          </div>
+
           <div className="pr-filter-row">
             <label htmlFor={stateSelectId} className="visually-hidden">
               PR state filter
@@ -450,33 +471,24 @@ export function PrWorkspace({
 
             <button
               type="button"
-              className="btn btn-ghost btn-xs"
+              className="icon-btn icon-btn-bordered"
               onClick={onRefreshPrs}
               disabled={prsLoading}
               aria-label="Refresh pull requests"
+              title="Refresh pull requests"
             >
               <RefreshCw size={13} aria-hidden="true" />
-              Refresh
             </button>
 
-            <button type="button" className="btn btn-primary btn-xs" onClick={onOpenNewPrModal}>
-              <Plus size={13} aria-hidden="true" />
-              New PR
+            <button
+              type="button"
+              className="icon-btn icon-btn-bordered"
+              onClick={onOpenNewPrModal}
+              aria-label="New PR"
+              title="New PR"
+            >
+              <Plus size={14} aria-hidden="true" />
             </button>
-          </div>
-
-          <div className="search-field">
-            <Search size={13} aria-hidden="true" className="search-icon" />
-            <label htmlFor={searchInputId} className="visually-hidden">
-              Filter pull requests
-            </label>
-            <input
-              id={searchInputId}
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter by #number, title, author..."
-            />
           </div>
         </div>
 
@@ -509,19 +521,34 @@ export function PrWorkspace({
                     </div>
                     <div className="pr-item-meta">
                       <span>@{pr.author}</span>
-                      <span>
-                        <GitBranch size={11} aria-hidden="true" />
-                        {pr.headRefName}
+                      <span className="meta-dot" aria-hidden="true">
+                        ·
                       </span>
                       <span className="pr-diff-stats">
-                        <span className="stat-add">+{pr.additions}</span>
-                        <span className="stat-del">-{pr.deletions}</span>
+                        <span className="stat-add">+{pr.additions}</span>{" "}
+                        <span className="stat-del">−{pr.deletions}</span>
                       </span>
-                    </div>
-                    <div className="pr-item-badges">
-                      {pr.isDraft && <span className="badge badge-neutral">Draft</span>}
-                      {renderReviewDecisionBadge(pr.reviewDecision)}
-                      {renderChecksBadge(pr.checksState)}
+                      {pr.isDraft && (
+                        <>
+                          <span className="meta-dot" aria-hidden="true">
+                            ·
+                          </span>
+                          <span>Draft</span>
+                        </>
+                      )}
+                      {pr.checksState && pr.checksState !== "NONE" && (
+                        <span
+                          className={`status-dot ml-auto ${
+                            pr.checksState === "SUCCESS"
+                              ? "is-ok"
+                              : pr.checksState === "FAILURE"
+                                ? "is-bad"
+                                : "is-warn"
+                          }`}
+                          title={`Checks: ${pr.checksState.toLowerCase()}`}
+                          aria-label={`Checks ${pr.checksState.toLowerCase()}`}
+                        />
+                      )}
                     </div>
                   </button>
                 </li>
@@ -548,229 +575,247 @@ export function PrWorkspace({
         ) : (
           <>
             <header className="pr-detail-header">
-              <div className="pr-detail-title-row">
-                <span className="pr-number-lg">#{prDetail.summary.number}</span>
-                <h2 className="pr-detail-title">{prDetail.summary.title}</h2>
-                <span className="badge badge-neutral">{prDetail.summary.state}</span>
-                {prDetail.summary.isDraft && <span className="badge badge-neutral">Draft</span>}
-              </div>
+              <div className="pr-detail-header-inner">
+                <div className="pr-detail-title-row">
+                  <h2 className="pr-detail-title">{prDetail.summary.title}</h2>
+                  <span className="pr-state-tag">{prDetail.summary.state}</span>
+                  {prDetail.summary.isDraft && <span className="pr-state-tag">Draft</span>}
+                </div>
 
-              <div className="pr-detail-submeta">
-                <span>
-                  <code>{prDetail.summary.headRefName}</code> →{" "}
-                  <code>{prDetail.summary.baseRefName}</code>
-                </span>
-                <span>@{prDetail.summary.author}</span>
-                <span>
-                  <span className="stat-add">+{prDetail.summary.additions}</span>{" "}
-                  <span className="stat-del">-{prDetail.summary.deletions}</span> across{" "}
-                  {prDetail.summary.changedFiles} files
-                </span>
-                {renderReviewDecisionBadge(prDetail.summary.reviewDecision)}
-                {renderChecksBadge(prDetail.summary.checksState)}
-              </div>
+                <div className="pr-detail-submeta">
+                  <span className="pr-number-lg">#{prDetail.summary.number}</span>
+                  <span className="meta-dot" aria-hidden="true">
+                    ·
+                  </span>
+                  <span>
+                    <code>{prDetail.summary.headRefName}</code> →{" "}
+                    <code>{prDetail.summary.baseRefName}</code>
+                  </span>
+                  <span className="meta-dot" aria-hidden="true">
+                    ·
+                  </span>
+                  <span>@{prDetail.summary.author}</span>
+                  <span className="meta-dot" aria-hidden="true">
+                    ·
+                  </span>
+                  <span>
+                    <span className="stat-add">+{prDetail.summary.additions}</span>{" "}
+                    <span className="stat-del">−{prDetail.summary.deletions}</span> across{" "}
+                    {prDetail.summary.changedFiles} files
+                  </span>
+                  {renderReviewDecisionStatus(prDetail.summary.reviewDecision)}
+                  {renderChecksStatus(prDetail.summary.checksState)}
+                </div>
 
-              <div className="pr-action-bar">
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  onClick={() => void handleExplainPr()}
-                  disabled={explainRunning}
-                >
-                  <Sparkles size={14} aria-hidden="true" />
-                  {explainRunning ? "Explaining..." : "Explain this PR"}
-                </button>
-
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => void handleGenerateGuide()}
-                  disabled={guideLoading}
-                >
-                  <Route size={14} aria-hidden="true" />
-                  {guideLoading ? "Building Tour..." : "Review Guide"}
-                </button>
-
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => void handleCheckout()}
-                  disabled={checkingOut}
-                >
-                  <GitBranch size={14} aria-hidden="true" />
-                  {checkingOut ? "Checking out..." : "Checkout Worktree"}
-                </button>
-
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={handleAddressComments}
-                  disabled={prDetail.comments.length === 0}
-                >
-                  <Bot size={14} aria-hidden="true" />
-                  Address Comments ({prDetail.comments.length})
-                </button>
-
-                {prDetail.summary.checksState === "FAILURE" && (
+                <div className="pr-action-bar">
                   <button
                     type="button"
-                    className="btn btn-danger btn-sm"
-                    onClick={() => void handleFixFailingCi()}
-                    disabled={fetchingCiForAgent}
+                    className="btn btn-primary btn-sm"
+                    onClick={() => void handleExplainPr()}
+                    disabled={explainRunning}
                   >
-                    <Wrench size={14} aria-hidden="true" />
-                    {fetchingCiForAgent ? "Loading CI..." : "Fix Failing CI"}
+                    <Sparkles size={14} aria-hidden="true" />
+                    {explainRunning ? "Explaining..." : "Explain this PR"}
                   </button>
-                )}
 
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  aria-expanded={reviewPanelOpen}
-                  onClick={() => {
-                    setReviewPanelOpen((v) => !v);
-                    setMergePanelOpen(false);
-                  }}
-                >
-                  Review
-                </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => void handleGenerateGuide()}
+                    disabled={guideLoading}
+                  >
+                    <Route size={14} aria-hidden="true" />
+                    {guideLoading ? "Building Tour..." : "Review Guide"}
+                  </button>
 
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  aria-expanded={mergePanelOpen}
-                  onClick={() => {
-                    setMergePanelOpen((v) => !v);
-                    setReviewPanelOpen(false);
-                  }}
-                >
-                  <GitMerge size={14} aria-hidden="true" />
-                  Merge
-                </button>
+                  <span className="action-divider" aria-hidden="true" />
 
-                {prDetail.summary.url && (
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm"
-                    onClick={() => void openExternalUrl(prDetail.summary.url)}
+                    onClick={handleAddressComments}
+                    disabled={prDetail.comments.length === 0}
                   >
-                    <ExternalLink size={14} aria-hidden="true" />
-                    Open on GitHub
+                    <Bot size={14} aria-hidden="true" />
+                    Address Comments ({prDetail.comments.length})
                   </button>
-                )}
-              </div>
 
-              {reviewPanelOpen && (
-                <form className="inline-action-panel" onSubmit={(e) => void handleSubmitReview(e)}>
-                  <div className="field-row two-col">
-                    <div className="field-group">
-                      <label htmlFor={reviewEventId}>Review Decision</label>
-                      <select
-                        id={reviewEventId}
-                        value={reviewEvent}
-                        onChange={(e) => setReviewEvent(e.target.value as PrReviewEvent)}
-                      >
-                        <option value="comment">Comment</option>
-                        <option value="approve">Approve</option>
-                        <option value="request_changes">Request Changes</option>
-                      </select>
-                    </div>
-                  </div>
-                  <div className="field-group">
-                    <label htmlFor={reviewBodyId}>Review Summary</label>
-                    <textarea
-                      id={reviewBodyId}
-                      rows={3}
-                      value={reviewBody}
-                      onChange={(e) => setReviewBody(e.target.value)}
-                      placeholder="Optional review feedback..."
-                    />
-                  </div>
-                  <div className="inline-panel-actions">
+                  {prDetail.summary.checksState === "FAILURE" && (
                     <button
                       type="button"
-                      className="btn btn-ghost btn-xs"
-                      onClick={() => setReviewPanelOpen(false)}
+                      className="btn btn-danger-ghost btn-sm"
+                      onClick={() => void handleFixFailingCi()}
+                      disabled={fetchingCiForAgent}
                     >
-                      Cancel
+                      <Wrench size={14} aria-hidden="true" />
+                      {fetchingCiForAgent ? "Loading CI..." : "Fix Failing CI"}
                     </button>
-                    <button
-                      type="submit"
-                      className="btn btn-primary btn-xs"
-                      disabled={submittingReview}
-                    >
-                      {submittingReview ? "Submitting..." : "Submit Review"}
-                    </button>
-                  </div>
-                </form>
-              )}
+                  )}
 
-              {mergePanelOpen && (
-                <div className="inline-action-panel">
-                  <div className="field-row align-end">
-                    <div className="field-group">
-                      <label htmlFor={mergeMethodId}>Merge Method</label>
-                      <select
-                        id={mergeMethodId}
-                        value={mergeMethod}
-                        onChange={(e) => setMergeMethod(e.target.value as PrMergeMethod)}
-                      >
-                        <option value="squash">Squash and merge</option>
-                        <option value="merge">Create a merge commit</option>
-                        <option value="rebase">Rebase and merge</option>
-                      </select>
-                    </div>
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      disabled={merging}
-                      onClick={() => void handleMerge()}
-                    >
-                      <GitMerge size={14} aria-hidden="true" />
-                      {merging ? "Merging..." : `Confirm ${mergeMethod}`}
-                    </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => void handleCheckout()}
+                    disabled={checkingOut}
+                  >
+                    <GitBranch size={14} aria-hidden="true" />
+                    {checkingOut ? "Checking out..." : "Checkout Worktree"}
+                  </button>
+
+                  <span className="action-divider" aria-hidden="true" />
+
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    aria-expanded={reviewPanelOpen}
+                    onClick={() => {
+                      setReviewPanelOpen((v) => !v);
+                      setMergePanelOpen(false);
+                    }}
+                  >
+                    Review
+                  </button>
+
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    aria-expanded={mergePanelOpen}
+                    onClick={() => {
+                      setMergePanelOpen((v) => !v);
+                      setReviewPanelOpen(false);
+                    }}
+                  >
+                    <GitMerge size={14} aria-hidden="true" />
+                    Merge
+                  </button>
+
+                  {prDetail.summary.url && (
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"
-                      onClick={() => setMergePanelOpen(false)}
+                      onClick={() => void openExternalUrl(prDetail.summary.url)}
                     >
-                      Cancel
+                      <ExternalLink size={14} aria-hidden="true" />
+                      Open on GitHub
                     </button>
-                  </div>
+                  )}
                 </div>
-              )}
 
-              <div className="pr-tablist" role="tablist" aria-label="Pull request sections">
-                {PR_TABS.map((tab, idx) => {
-                  const selected = activeTab === tab.id;
-                  const countSuffix =
-                    tab.id === "diff"
-                      ? ` (${prDetail.files.length})`
-                      : tab.id === "comments"
-                        ? ` (${prDetail.comments.length})`
-                        : tab.id === "guide" && guideSteps.length > 0
-                          ? ` (${guideSteps.length})`
-                          : "";
-                  return (
-                    <button
-                      key={tab.id}
-                      ref={(el) => {
-                        tabRefs.current[idx] = el;
-                      }}
-                      id={`pr-tab-${tab.id}`}
-                      type="button"
-                      role="tab"
-                      aria-selected={selected}
-                      tabIndex={selected ? 0 : -1}
-                      className="pr-tab-btn"
-                      onClick={() => setActiveTab(tab.id)}
-                      onKeyDown={(e) => handleTabKeyDown(e, idx)}
-                    >
-                      {tab.label}
-                      {countSuffix}
-                    </button>
-                  );
-                })}
+                {reviewPanelOpen && (
+                  <form
+                    className="inline-action-panel"
+                    onSubmit={(e) => void handleSubmitReview(e)}
+                  >
+                    <div className="field-row two-col">
+                      <div className="field-group">
+                        <label htmlFor={reviewEventId}>Review Decision</label>
+                        <select
+                          id={reviewEventId}
+                          value={reviewEvent}
+                          onChange={(e) => setReviewEvent(e.target.value as PrReviewEvent)}
+                        >
+                          <option value="comment">Comment</option>
+                          <option value="approve">Approve</option>
+                          <option value="request_changes">Request Changes</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div className="field-group">
+                      <label htmlFor={reviewBodyId}>Review Summary</label>
+                      <textarea
+                        id={reviewBodyId}
+                        rows={3}
+                        value={reviewBody}
+                        onChange={(e) => setReviewBody(e.target.value)}
+                        placeholder="Optional review feedback..."
+                      />
+                    </div>
+                    <div className="inline-panel-actions">
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-xs"
+                        onClick={() => setReviewPanelOpen(false)}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        className="btn btn-primary btn-xs"
+                        disabled={submittingReview}
+                      >
+                        {submittingReview ? "Submitting..." : "Submit Review"}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {mergePanelOpen && (
+                  <div className="inline-action-panel">
+                    <div className="field-row align-end">
+                      <div className="field-group">
+                        <label htmlFor={mergeMethodId}>Merge Method</label>
+                        <select
+                          id={mergeMethodId}
+                          value={mergeMethod}
+                          onChange={(e) => setMergeMethod(e.target.value as PrMergeMethod)}
+                        >
+                          <option value="squash">Squash and merge</option>
+                          <option value="merge">Create a merge commit</option>
+                          <option value="rebase">Rebase and merge</option>
+                        </select>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={merging}
+                        onClick={() => void handleMerge()}
+                      >
+                        <GitMerge size={14} aria-hidden="true" />
+                        {merging ? "Merging..." : `Confirm ${mergeMethod}`}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => setMergePanelOpen(false)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="pr-tablist" role="tablist" aria-label="Pull request sections">
+                  {PR_TABS.map((tab, idx) => {
+                    const selected = activeTab === tab.id;
+                    const countSuffix =
+                      tab.id === "diff"
+                        ? ` (${prDetail.files.length})`
+                        : tab.id === "comments"
+                          ? ` (${prDetail.comments.length})`
+                          : tab.id === "guide" && guideSteps.length > 0
+                            ? ` (${guideSteps.length})`
+                            : "";
+                    return (
+                      <button
+                        key={tab.id}
+                        ref={(el) => {
+                          tabRefs.current[idx] = el;
+                        }}
+                        id={`pr-tab-${tab.id}`}
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        tabIndex={selected ? 0 : -1}
+                        className="pr-tab-btn"
+                        onClick={() => setActiveTab(tab.id)}
+                        onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                      >
+                        {tab.label}
+                        {countSuffix}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </header>
 
@@ -779,7 +824,7 @@ export function PrWorkspace({
                 role="tabpanel"
                 aria-labelledby="pr-tab-overview"
                 hidden={activeTab !== "overview"}
-                className="pr-tabpanel"
+                className="pr-tabpanel pr-prose-container"
               >
                 <div className="overview-grid">
                   <section className="card-section" aria-label="PR description">
@@ -870,7 +915,7 @@ export function PrWorkspace({
                 role="tabpanel"
                 aria-labelledby="pr-tab-explain"
                 hidden={activeTab !== "explain"}
-                className="pr-tabpanel"
+                className="pr-tabpanel pr-prose-container"
               >
                 <div className="card-section">
                   <div className="section-header">
@@ -918,9 +963,9 @@ export function PrWorkspace({
                 role="tabpanel"
                 aria-labelledby="pr-tab-guide"
                 hidden={activeTab !== "guide"}
-                className="pr-tabpanel"
+                className="pr-tabpanel pr-prose-container"
               >
-                <div className="section-header">
+                <div className="section-header guide-section-header">
                   <h3>
                     <Route size={15} aria-hidden="true" />
                     PR Review Guide (Tour)
@@ -951,15 +996,8 @@ export function PrWorkspace({
                         <div className="guide-step-top">
                           <span className="guide-step-num">Step {step.step}</span>
                           <h4 className="guide-step-title">{step.title}</h4>
-                          <span
-                            className={`badge ${
-                              step.risk === "high"
-                                ? "badge-danger"
-                                : step.risk === "low"
-                                  ? "badge-success"
-                                  : "badge-warning"
-                            }`}
-                          >
+                          <span className={`risk-indicator is-${step.risk}`}>
+                            <span className="status-dot" aria-hidden="true" />
                             {step.risk} risk
                           </span>
                         </div>
@@ -979,14 +1017,16 @@ export function PrWorkspace({
                         </p>
 
                         {step.file && (
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-xs"
-                            onClick={() => handleJumpToStep(step)}
-                          >
-                            Jump to diff
-                            <ArrowRight size={13} aria-hidden="true" />
-                          </button>
+                          <div className="guide-step-footer">
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-xs"
+                              onClick={() => handleJumpToStep(step)}
+                            >
+                              Jump to diff
+                              <ArrowRight size={13} aria-hidden="true" />
+                            </button>
+                          </div>
                         )}
                       </li>
                     ))}
@@ -1016,9 +1056,9 @@ export function PrWorkspace({
                 role="tabpanel"
                 aria-labelledby="pr-tab-comments"
                 hidden={activeTab !== "comments"}
-                className="pr-tabpanel"
+                className="pr-tabpanel pr-prose-container"
               >
-                <div className="section-header">
+                <div className="section-header comments-section-header">
                   <h3>
                     <MessageSquare size={15} aria-hidden="true" />
                     Conversation &amp; Inline Comments ({prDetail.comments.length})

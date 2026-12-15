@@ -64,7 +64,6 @@ export function LocalBrowserPane() {
         <div className="panel-title-row">
           <Globe size={15} aria-hidden="true" />
           <h2 className="panel-title">Localhost Preview</h2>
-          <span className="badge badge-neutral">Sandboxed</span>
         </div>
 
         <div className="panel-header-actions">
@@ -101,6 +100,8 @@ export function LocalBrowserPane() {
           <button
             type="button"
             className="btn btn-ghost btn-xs"
+            aria-label="Reload preview"
+            title="Reload preview"
             onClick={() => setReloadNonce((n) => n + 1)}
             disabled={!activeUrl}
           >
@@ -111,13 +112,15 @@ export function LocalBrowserPane() {
           <button
             type="button"
             className="btn btn-ghost btn-xs"
+            aria-label="Open in System Browser"
+            title="Open in System Browser"
             onClick={() => {
               if (activeUrl) void openExternalUrl(activeUrl);
             }}
             disabled={!activeUrl}
           >
             <ExternalLink size={13} aria-hidden="true" />
-            Open in System Browser
+            Open
           </button>
         </div>
       </header>
