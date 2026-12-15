@@ -342,6 +342,9 @@ select.breadcrumb-select {
   color: var(--text-primary);
   font-size: 13px;
   font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   cursor: pointer;
   transition:
     background-color 120ms ease,
@@ -1221,6 +1224,13 @@ label {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+
+.section-header h3 {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
 }
 
 .guide-section-header,

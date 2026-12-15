@@ -400,7 +400,7 @@ export function App() {
                   {worktrees.map((wt) => (
                     <option key={wt.path} value={wt.path}>
                       {wt.branch ?? wt.head}
-                      {wt.isMain ? " (main)" : ""}
+                      {wt.isMain && wt.branch !== "main" ? " (main)" : ""}
                     </option>
                   ))}
                 </select>
