@@ -626,6 +626,15 @@ pub async fn run_claude_cli_stream(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
+    // If no custom ANTHROPIC_BASE_URL is configured, avoid letting a stale
+    // ANTHROPIC_API_KEY env var override the user's claude.ai OAuth login.
+    let has_custom_base = std::env::var("ANTHROPIC_BASE_URL")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
+    if !has_custom_base {
+        cmd.env_remove("ANTHROPIC_API_KEY");
+    }
+
     let mut child = cmd.spawn().map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             AppError::Message(
