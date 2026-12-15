@@ -3,11 +3,11 @@ set -euo pipefail
 
 echo "==> Running pre-commit checks..."
 
-echo "==> 1. Checking formatting (Prettier)..."
-./node_modules/.bin/prettier --check .
+echo "==> 1. Checking formatting (oxfmt)..."
+./node_modules/.bin/oxfmt --check
 
-echo "==> 2. Running ESLint..."
-./node_modules/.bin/eslint .
+echo "==> 2. Running oxlint..."
+./node_modules/.bin/oxlint --deny-warnings
 
 echo "==> 3. Running TypeScript typecheck..."
 ./node_modules/.bin/tsc --noEmit

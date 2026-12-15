@@ -309,7 +309,8 @@ export function App() {
 
           let pane = browserPaneRef.current;
           if (!pane) {
-            for (let i = 0; i < 30 && !pane && !disposed; i += 1) {
+            for (let i = 0; i < 30 && !pane; i += 1) {
+              if (disposed) break;
               await new Promise<void>((resolve) => {
                 window.requestAnimationFrame(() => resolve());
               });

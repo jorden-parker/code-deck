@@ -1091,6 +1091,7 @@ export const LocalBrowserPane = forwardRef<LocalBrowserPaneHandle, LocalBrowserP
               key={`${iframeSrc}-${reloadNonce}`}
               title="Localhost application preview"
               className={`preview-iframe is-${viewport}`}
+              // oxlint-disable-next-line react/iframe-missing-sandbox -- Previewed localhost apps need same-origin storage/fetch and are isolated by Tauri CSP frame-src
               sandbox="allow-scripts allow-forms allow-same-origin allow-popups"
               src={iframeSrc}
               onLoad={handleIframeLoad}

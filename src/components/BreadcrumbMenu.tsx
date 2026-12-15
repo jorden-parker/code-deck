@@ -1,4 +1,12 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import { Check, ChevronsUpDown } from "lucide-react";
 
 export interface BreadcrumbMenuItem {
@@ -44,12 +52,15 @@ export function BreadcrumbMenu({
   const pendingFocusRef = useRef<"selected" | "last" | null>(null);
   const menuId = useId();
 
-  const getFocusableItems = (): HTMLButtonElement[] =>
-    Array.from(
-      menuRef.current?.querySelectorAll<HTMLButtonElement>(
-        '[role="menuitemradio"], [role="menuitem"]',
-      ) ?? [],
-    );
+  const getFocusableItems = useCallback(
+    (): HTMLButtonElement[] =>
+      Array.from(
+        menuRef.current?.querySelectorAll<HTMLButtonElement>(
+          '[role="menuitemradio"], [role="menuitem"]',
+        ) ?? [],
+      ),
+    [],
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -89,7 +100,7 @@ export function BreadcrumbMenu({
       document.removeEventListener("pointerdown", handlePointerDown);
       document.removeEventListener("keydown", handleDocumentKeyDown);
     };
-  }, [open]);
+  }, [open, getFocusableItems]);
 
   const handleContainerKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!open) {

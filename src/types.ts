@@ -225,7 +225,13 @@ export interface BrowserPageSnapshot {
 }
 
 export type BrowserCommandAction =
-  "navigate" | "snapshot" | "click" | "fill" | "inspect_element" | "set_viewport" | "reload";
+  | "navigate"
+  | "snapshot"
+  | "click"
+  | "fill"
+  | "inspect_element"
+  | "set_viewport"
+  | "reload";
 
 export interface BrowserCommandEvent {
   requestId: string;
